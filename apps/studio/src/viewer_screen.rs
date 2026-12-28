@@ -8,9 +8,10 @@ use touchstone_play::{HEIGHT, Player, WIDTH};
 use crate::line;
 use crate::news::News;
 use crate::recorder::{Command, Recorder};
+use crate::tag_box::{self, TagBox, Target};
 use crate::viewer::{Edge, Effect, Item, Key, Shot, Viewer};
 
-const KEYS: [(&str, Key); 17] = [
+const KEYS: [(&str, Key); 19] = [
     ("h", Key::Earlier),
     ("left", Key::Earlier),
     ("l", Key::Later),
@@ -24,6 +25,8 @@ const KEYS: [(&str, Key); 17] = [
     ("k", Key::Previous),
     ("up", Key::Previous),
     ("x", Key::Toss),
+    ("t", Key::TagClip),
+    ("shift+t", Key::TagRecording),
     ("u", Key::Undo),
     ("o", Key::Original),
     ("enter", Key::Save),
@@ -40,6 +43,7 @@ pub struct ViewerScreen {
     closed: bool,
     /// Nothing is loaded, so there is nothing to pause or resume.
     stopped: bool,
+    tag_request: Option<(Target, Vec<String>)>,
     /// Where the marker was last drawn, in steps, and whether the video was playing.
     drawn: (i32, bool),
 }
@@ -59,6 +63,7 @@ impl ViewerScreen {
             picture,
             closed: false,
             stopped: true,
+            tag_request: None,
             drawn: (0, false),
         };
         screen.show(screen.viewer.shot());
@@ -75,6 +80,15 @@ impl ViewerScreen {
         let changed = now != self.drawn;
         self.drawn = now;
         changed
+    }
+
+    /// Set when new tags are wanted, along with the ones to start from.
+    pub fn take_tag_request(&mut self) -> Option<(Target, Vec<String>)> {
+        self.tag_request.take()
+    }
+
+    pub fn set_tags(&mut self, target: &Target, tags: &[String]) {
+        self.viewer.set_tags(target, tags);
     }
 
     /// Returns whether the key was used. Holding a key keeps moving the clip's end.
@@ -122,6 +136,7 @@ impl ViewerScreen {
                     tossed,
                 });
             }
+            Effect::Tag(target, tags) => self.tag_request = Some((target, tags)),
             Effect::Say(message) => news.say(message),
             Effect::Close => {
                 self.player.stop();
@@ -142,7 +157,7 @@ impl ViewerScreen {
         share(self.player.position_ms(), view.start_ms, view.end_ms)
     }
 
-    pub fn view(&self, message: Option<&str>) -> El {
+    pub fn view(&self, message: Option<&str>, tag_box: Option<&TagBox>) -> El {
         let theme = tok::theme(true);
         let item = self.viewer.item();
         let (place, total) = self.viewer.place();
@@ -164,7 +179,8 @@ impl ViewerScreen {
             .w_full()
             .padding(10.0)
             .gap(6.0)
-            .child(line(title, theme.text));
+            .child(line(title, theme.text))
+            .child(line(tag_box::describe(&item.tags), theme.text_secondary));
         if !item.is_single() {
             lower = lower.child(self.strip()).child(self.ends());
         }
@@ -179,6 +195,10 @@ impl ViewerScreen {
                  Tab: move the start instead"
             }
         };
+        let tag = match item.is_single() {
+            true => "T: tags",
+            false => "T: tags    Shift+T: tag whole recording",
+        };
         let play = if self.player.is_playing() {
             "pause"
         } else {
@@ -186,14 +206,19 @@ impl ViewerScreen {
         };
         let toss = if item.tossed { "bring back" } else { "toss" };
         let rest = format!(
-            "Space: {play}    J: next clip    K: previous    X: {toss}    U: undo    \
-             O: original    Enter: save    Esc: live view"
+            "Space: {play}    J: next clip    K: previous    U: undo    O: original    \
+             Enter: save    Esc: live view"
         );
-        lower = lower
-            .child(line(moving.into(), theme.text))
-            .child(line(rest, theme.text_secondary))
-            // Always there, so the picture does not jump when a message comes and goes.
-            .child(line(message.unwrap_or(" ").into(), yellow()));
+        let sorting = format!("X: {toss}    {tag}");
+        lower = match tag_box {
+            Some(tag_box) => lower.child(tag_box.view()),
+            None => lower
+                .child(line(moving.into(), theme.text))
+                .child(line(rest, theme.text_secondary))
+                .child(line(sorting, theme.text_secondary)),
+        };
+        // Always there, so the picture does not jump when a message comes and goes.
+        lower = lower.child(line(message.unwrap_or(" ").into(), yellow()));
         col()
             .w_full()
             .h_full()

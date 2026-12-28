@@ -1,4 +1,4 @@
-//! What has been captured: recordings, and the clips in them.
+//! What has been captured: recordings, the clips in them, and their tags.
 //!
 //! Everything here is rebuilt from the event log. Changing a clip adds an event, so
 //! every earlier version can still be made again.
@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use touchstone_log::{Event, EventLog, Result, jobs};
+
+mod tags;
+
+pub use tags::{parse_tags, reuse_spelling};
 
 pub const CLIP_JOB: &str = "clip.export";
 
@@ -30,7 +34,8 @@ pub struct Clip {
     /// Where it is now.
     pub span: Span,
     pub tossed: bool,
-    /// The event that last changed it, or 0 if none has.
+    pub tags: Vec<String>,
+    /// The event that last changed its picture, or 0 if none has.
     revision: i64,
 }
 
@@ -51,9 +56,13 @@ pub struct Session {
     pub video: PathBuf,
     pub fps: f64,
     pub duration_ms: i64,
+    /// Every tag that was on at some point while recording.
+    pub tags: Vec<String>,
     pub clips: Vec<Clip>,
     /// Start of the clip being marked right now.
     pub open_clip: Option<i64>,
+    /// The tags that were on when it started.
+    open_tags: Vec<String>,
     pub finished: bool,
     version: i64,
 }
@@ -63,12 +72,20 @@ fn stream(id: &str) -> String {
 }
 
 impl Session {
-    pub fn start(log: &EventLog, id: &str, kind: Kind, video: &Path, fps: f64) -> Result<Self> {
+    pub fn start(
+        log: &EventLog,
+        id: &str,
+        kind: Kind,
+        video: &Path,
+        fps: f64,
+        tags: &[String],
+    ) -> Result<Self> {
         let payload = json!({
             "id": id,
             "video": video.to_string_lossy(),
             "fps": fps,
             "single": kind == Kind::Single,
+            "tags": tags,
         });
         let version = log.append(&stream(id), 0, "recording.started", &payload)?;
         let mut session = Self::blank(&payload);
@@ -89,18 +106,25 @@ impl Session {
             video: started["video"].as_str().unwrap_or_default().into(),
             fps: started["fps"].as_f64().unwrap_or(30.0),
             duration_ms: 0,
+            tags: read_tags(started),
             clips: Vec::new(),
             open_clip: None,
+            open_tags: Vec::new(),
             finished: false,
             version: 0,
         }
     }
 
-    /// Starts a clip, or stops the one being marked. Returns its number and
+    /// Starts a clip with these tags, or stops the one being marked. Returns its number and
     /// whether it is now open.
-    pub fn toggle_clip(&mut self, log: &EventLog, at_ms: i64) -> Result<(usize, bool)> {
+    pub fn toggle_clip(
+        &mut self,
+        log: &EventLog,
+        at_ms: i64,
+        tags: &[String],
+    ) -> Result<(usize, bool)> {
         match self.open_clip {
-            None => self.record(log, "clip.started", json!({ "at_ms": at_ms }))?,
+            None => self.record(log, "clip.started", json!({ "at_ms": at_ms, "tags": tags }))?,
             Some(_) => self.record(log, "clip.stopped", json!({ "at_ms": at_ms }))?,
         }
         match self.open_clip {
@@ -143,6 +167,21 @@ impl Session {
             "clip.restored"
         };
         self.record(log, kind, json!({ "clip": number }))
+    }
+
+    /// Notes tags turned on partway through. Clips already marked keep theirs.
+    pub fn add_tags(&mut self, log: &EventLog, tags: &[String]) -> Result<()> {
+        self.record(log, "recording.tags_added", json!({ "tags": tags }))
+    }
+
+    /// Replaces the tags of one clip.
+    pub fn tag_clip(&mut self, log: &EventLog, number: usize, tags: &[String]) -> Result<()> {
+        self.record(log, "clip.tagged", json!({ "clip": number, "tags": tags }))
+    }
+
+    /// Replaces the tags of the recording and of every clip in it.
+    pub fn tag_all(&mut self, log: &EventLog, tags: &[String]) -> Result<()> {
+        self.record(log, "recording.tagged", json!({ "tags": tags }))
     }
 
     pub fn clip(&self, number: usize) -> Option<&Clip> {
@@ -230,7 +269,10 @@ impl Session {
         let version = self.version;
         let number = |key: &str| payload[key].as_i64().unwrap_or(0);
         match kind {
-            "clip.started" => self.open_clip = Some(number("at_ms")),
+            "clip.started" => {
+                self.open_clip = Some(number("at_ms"));
+                self.open_tags = read_tags(payload);
+            }
             "clip.stopped" => self.close_clip(number("at_ms")),
             "recording.stopped" | "recording.recovered" => self.finish(number("duration_ms")),
             "clip.trimmed" | "clip.tossed" | "clip.restored" => {
@@ -248,6 +290,25 @@ impl Session {
                     clip.tossed = kind == "clip.tossed";
                 }
             }
+            "recording.tags_added" => {
+                for tag in read_tags(payload) {
+                    if !self.tags.contains(&tag) {
+                        self.tags.push(tag);
+                    }
+                }
+            }
+            "clip.tagged" => {
+                let wanted = number("clip") as usize;
+                if let Some(clip) = self.clips.iter_mut().find(|clip| clip.number == wanted) {
+                    clip.tags = read_tags(payload);
+                }
+            }
+            "recording.tagged" => {
+                self.tags = read_tags(payload);
+                for clip in &mut self.clips {
+                    clip.tags.clone_from(&self.tags);
+                }
+            }
             _ => {}
         }
     }
@@ -255,6 +316,7 @@ impl Session {
     fn finish(&mut self, duration_ms: i64) {
         if self.kind == Kind::Single {
             self.open_clip = Some(0);
+            self.open_tags.clone_from(&self.tags);
         }
         self.close_clip(duration_ms);
         self.duration_ms = duration_ms;
@@ -276,10 +338,18 @@ impl Session {
                 original: span,
                 span,
                 tossed: false,
+                tags: std::mem::take(&mut self.open_tags),
                 revision: 0,
             });
         }
     }
+}
+
+/// Things captured before there were tags have none.
+fn read_tags(payload: &Value) -> Vec<String> {
+    let tags = payload["tags"].as_array().into_iter().flatten();
+    tags.filter_map(|tag| tag.as_str().map(String::from))
+        .collect()
 }
 
 /// Whether an export job is for the newest version of its clip. An older one could
@@ -298,12 +368,18 @@ pub fn is_newest(log: &EventLog, job: &Value) -> Result<bool> {
 }
 
 /// Notes a saved screenshot, and where in which recording it was taken.
-pub fn log_screenshot(log: &EventLog, path: &Path, during: Option<(&str, i64)>) -> Result<()> {
+pub fn log_screenshot(
+    log: &EventLog,
+    path: &Path,
+    during: Option<(&str, i64)>,
+    tags: &[String],
+) -> Result<()> {
     let path = path.to_string_lossy();
     let payload = json!({
         "path": path,
         "recording": during.map(|(id, _)| id),
         "at_ms": during.map(|(_, at_ms)| at_ms),
+        "tags": tags,
     });
     log.append(
         &format!("screenshot:{path}"),
@@ -327,14 +403,14 @@ mod tests {
     }
 
     fn start(log: &EventLog, kind: Kind) -> Session {
-        Session::start(log, "s", kind, Path::new("/v/s/recording.mkv"), 30.0).unwrap()
+        Session::start(log, "s", kind, Path::new("/v/s/recording.mkv"), 30.0, &[]).unwrap()
     }
 
     /// A finished 8 second recording with one clip from 1 to 3 seconds.
     fn with_one_clip(log: &EventLog) -> Session {
         let mut session = start(log, Kind::Recording);
-        session.toggle_clip(log, 1000).unwrap();
-        session.toggle_clip(log, 3000).unwrap();
+        session.toggle_clip(log, 1000, &[]).unwrap();
+        session.toggle_clip(log, 3000, &[]).unwrap();
         session.stop(log, 8000).unwrap();
         session
     }
@@ -351,9 +427,9 @@ mod tests {
     fn many_clips_in_one_recording() {
         let log = EventLog::in_memory().unwrap();
         let mut session = start(&log, Kind::Recording);
-        assert_eq!(session.toggle_clip(&log, 1000).unwrap(), (1, true));
-        assert_eq!(session.toggle_clip(&log, 3000).unwrap(), (1, false));
-        assert_eq!(session.toggle_clip(&log, 5000).unwrap(), (2, true));
+        assert_eq!(session.toggle_clip(&log, 1000, &[]).unwrap(), (1, true));
+        assert_eq!(session.toggle_clip(&log, 3000, &[]).unwrap(), (1, false));
+        assert_eq!(session.toggle_clip(&log, 5000, &[]).unwrap(), (2, true));
         session.stop(&log, 8000).unwrap();
 
         // The second clip was still open, so it ends with the recording.
@@ -427,12 +503,58 @@ mod tests {
         let log = EventLog::in_memory().unwrap();
         let mut session = start(&log, Kind::Recording);
         for at in [1000, 4000, 6000, 7000] {
-            session.toggle_clip(&log, at).unwrap();
+            session.toggle_clip(&log, at, &[]).unwrap();
         }
         let mut found = Session::all(&log).unwrap().remove(0);
         assert!(!found.finished);
         found.recover(&log, 3500).unwrap();
         assert_eq!(spans(&found), [span(1000, 3500)]);
+    }
+
+    fn tags(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn clips_keep_the_tags_that_were_on_when_they_started() {
+        let log = EventLog::in_memory().unwrap();
+        let (elden, boss) = (tags(&["Elden Ring"]), tags(&["Elden Ring", "Boss Run"]));
+        let video = Path::new("r.mkv");
+        let mut session = Session::start(&log, "s", Kind::Recording, video, 30.0, &elden).unwrap();
+        session.toggle_clip(&log, 1000, &elden).unwrap();
+        session.add_tags(&log, &boss).unwrap();
+        session.toggle_clip(&log, 2000, &boss).unwrap();
+        session.toggle_clip(&log, 3000, &boss).unwrap();
+        session.stop(&log, 4000).unwrap();
+        assert_eq!(session.tags, boss);
+        assert_eq!(
+            (&session.clips[0].tags, &session.clips[1].tags),
+            (&elden, &boss)
+        );
+
+        // One clip can be corrected, or everything at once. Neither needs a new file.
+        let hades = tags(&["Hades"]);
+        session.queue_clips(&log).unwrap();
+        session.tag_clip(&log, 1, &hades).unwrap();
+        assert_eq!(
+            (&session.clips[0].tags, &session.clips[1].tags),
+            (&hades, &boss)
+        );
+        session.tag_all(&log, &hades).unwrap();
+        assert_eq!((&session.tags, &session.clips[1].tags), (&hades, &hades));
+        session.queue_clips(&log).unwrap();
+        assert_eq!(jobs(&log).len(), 2);
+        assert_eq!(Session::all(&log).unwrap(), [session]);
+    }
+
+    #[test]
+    fn a_single_clip_has_its_own_tags() {
+        let log = EventLog::in_memory().unwrap();
+        let hades = tags(&["Hades"]);
+        let mut session =
+            Session::start(&log, "s", Kind::Single, Path::new("c.mkv"), 30.0, &hades).unwrap();
+        session.stop(&log, 1000).unwrap();
+        assert_eq!(session.clips[0].tags, hades);
     }
 
     #[test]

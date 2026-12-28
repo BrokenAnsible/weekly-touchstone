@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::tag_box::Target;
 use jiff::ZonedDateTime;
 use touchstone_capture::{AudioChunk, Frame};
 use touchstone_core::{Config, EncoderChoice};
-use touchstone_library::{Kind, Session, Span, default_log_path, log_screenshot};
+use touchstone_library::{Kind, Session, Span, default_log_path, log_screenshot, reuse_spelling};
 use touchstone_log::EventLog;
 use touchstone_media::{Encoder, video_duration_ms};
 use touchstone_record::Recording;
@@ -29,6 +30,8 @@ pub enum Command {
     ToggleRecording(Instant),
     ToggleClip(Instant),
     ScreenshotSaved(PathBuf, Instant),
+    /// Set in the order the keys were pressed, so a clip started right after gets them.
+    Tag(Target, Vec<String>),
     Trim {
         recording: String,
         number: usize,
@@ -99,6 +102,7 @@ pub struct Recorder {
     commands: Sender<Command>,
     progress: Arc<Mutex<Option<Progress>>>,
     sessions: Arc<Mutex<Vec<Session>>>,
+    tags: Arc<Mutex<Vec<String>>>,
 }
 
 impl Recorder {
@@ -108,6 +112,7 @@ impl Recorder {
             commands,
             progress: Arc::default(),
             sessions: Arc::default(),
+            tags: Arc::default(),
         };
         (recorder, receiver)
     }
@@ -118,6 +123,11 @@ impl Recorder {
 
     pub fn progress(&self) -> Option<Progress> {
         *self.progress.lock().unwrap()
+    }
+
+    /// The tags given to whatever is captured now.
+    pub fn tags(&self) -> Vec<String> {
+        self.tags.lock().unwrap().clone()
     }
 
     /// Everything captured so far, oldest first.
@@ -134,8 +144,9 @@ impl Recorder {
         news: News,
     ) {
         let (progress, sessions) = (self.progress.clone(), self.sessions.clone());
+        let tags = self.tags.clone();
         thread::spawn(move || {
-            let mut worker = match Worker::new(config, feed, sound, news.clone(), progress) {
+            let mut worker = match Worker::new(config, feed, sound, news.clone(), progress, tags) {
                 Ok(worker) => worker,
                 Err(error) => return news.say(format!("Recording is off: {error}")),
             };
@@ -167,6 +178,7 @@ struct Worker {
     sound: Sound,
     news: News,
     progress: Arc<Mutex<Option<Progress>>>,
+    tags: Arc<Mutex<Vec<String>>>,
     session: Option<Session>,
     clip_exports: Sender<()>,
     /// Held for as long as the app runs, so two windows cannot share the log.
@@ -182,6 +194,7 @@ impl Worker {
         sound: Sound,
         news: News,
         progress: Arc<Mutex<Option<Progress>>>,
+        tags: Arc<Mutex<Vec<String>>>,
     ) -> Result<Self, Box<dyn Error>> {
         let log_path = default_log_path().ok_or("could not find your data folder")?;
         let folder = log_path.parent().ok_or("could not find your data folder")?;
@@ -202,6 +215,7 @@ impl Worker {
             sound,
             news,
             progress,
+            tags,
             session: None,
             clip_exports,
             _lock: lock,
@@ -224,6 +238,7 @@ impl Worker {
                 Some(Kind::Recording) => self.mark_clip(at),
                 Some(Kind::Single) => self.stop(at),
             },
+            Command::Tag(target, tags) => self.tag(target, tags),
             Command::Trim {
                 recording,
                 number,
@@ -242,7 +257,12 @@ impl Worker {
             Command::ScreenshotSaved(path, at) => {
                 let during = self.session.as_ref().zip(self.progress());
                 let during = during.map(|(s, p)| (s.id.as_str(), millis(p.started, at)));
-                Ok(log_screenshot(&self.log, &path, during)?)
+                Ok(log_screenshot(
+                    &self.log,
+                    &path,
+                    during,
+                    &self.current_tags(),
+                )?)
             }
         }
     }
@@ -281,7 +301,14 @@ impl Worker {
         let sound_rate = self.sound.input().map(|input| input.rate);
         let recording = Recording::start(&video, at, &frame, fps, sound_rate, &self.encoder)?;
         recording.push(frame, at);
-        self.session = Some(Session::start(&self.log, &id, kind, &video, fps)?);
+        self.session = Some(Session::start(
+            &self.log,
+            &id,
+            kind,
+            &video,
+            fps,
+            &self.current_tags(),
+        )?);
         self.feed.tape.insert(Rolling {
             recording,
             sound_rate,
@@ -302,12 +329,13 @@ impl Worker {
     }
 
     fn mark_clip(&mut self, at: Instant) -> Outcome {
+        let tags = self.current_tags();
         let Some((session, mut progress)) =
             self.session.as_mut().zip(*self.progress.lock().unwrap())
         else {
             return Ok(());
         };
-        let (number, open) = session.toggle_clip(&self.log, millis(progress.started, at))?;
+        let (number, open) = session.toggle_clip(&self.log, millis(progress.started, at), &tags)?;
         progress.clips = session.clips.len();
         progress.clip_started = open.then_some(at);
         self.set_progress(Some(progress));
@@ -342,6 +370,33 @@ impl Worker {
             n => format!("Recording saved, exporting {n} clips"),
         });
         Ok(())
+    }
+
+    fn tag(&mut self, target: Target, tags: Vec<String>) -> Outcome {
+        let all = Session::all(&self.log)?;
+        // Newest first, so the latest way of writing a tag is the one that sticks.
+        let known = all.iter().rev().flat_map(|session| {
+            let clips = session.clips.iter().flat_map(|clip| &clip.tags);
+            session.tags.iter().chain(clips)
+        });
+        let tags = reuse_spelling(tags, known);
+        match target {
+            Target::Live => {
+                if let Some(session) = &mut self.session {
+                    session.add_tags(&self.log, &tags)?;
+                }
+                *self.tags.lock().unwrap() = tags;
+            }
+            Target::Clip { recording, number } => {
+                self.find(&recording)?.tag_clip(&self.log, number, &tags)?;
+            }
+            Target::Recording(recording) => self.find(&recording)?.tag_all(&self.log, &tags)?,
+        }
+        Ok(())
+    }
+
+    fn current_tags(&self) -> Vec<String> {
+        self.tags.lock().unwrap().clone()
     }
 
     /// Tosses a clip or brings it back. The file goes, but the log can remake it. A clip

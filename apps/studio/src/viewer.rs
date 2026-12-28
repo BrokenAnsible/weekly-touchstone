@@ -5,6 +5,8 @@
 use touchstone_library::{Kind, Session, Span};
 use touchstone_play::Loop;
 
+use crate::tag_box::Target;
+
 /// How much recording to show on each side of a clip.
 const GRACE_MS: i64 = 10_000;
 const STEP_MS: f64 = 500.0;
@@ -29,6 +31,8 @@ pub enum Key {
     Next,
     Previous,
     Toss,
+    TagClip,
+    TagRecording,
     Undo,
     Original,
     Save,
@@ -59,6 +63,8 @@ pub enum Effect {
         number: usize,
         tossed: bool,
     },
+    /// Ask for new tags, starting from these.
+    Tag(Target, Vec<String>),
     Say(&'static str),
     Close,
 }
@@ -71,6 +77,7 @@ pub struct Item {
     saved: Span,
     pub span: Span,
     pub tossed: bool,
+    pub tags: Vec<String>,
     /// The part of the recording on show.
     pub view: Span,
     undo: Vec<Span>,
@@ -141,6 +148,21 @@ impl Viewer {
                     tossed: item.tossed,
                 }
             }
+            Key::TagRecording if !self.item().is_single() => {
+                let session = &self.item().session;
+                Effect::Tag(
+                    Target::Recording(session.id.clone()),
+                    self.item().tags.clone(),
+                )
+            }
+            Key::TagClip | Key::TagRecording => {
+                let item = self.item();
+                let target = Target::Clip {
+                    recording: item.session.id.clone(),
+                    number: item.number,
+                };
+                Effect::Tag(target, item.tags.clone())
+            }
             Key::Undo => match self.items[self.index].undo.pop() {
                 Some(span) => {
                     self.items[self.index].set(span);
@@ -158,6 +180,22 @@ impl Viewer {
                 Effect::Say("Some changes are not saved. Press Esc again to drop them")
             }
             Key::Close => Effect::Close,
+        }
+    }
+
+    /// Shows new tags right away, while they are being saved.
+    pub fn set_tags(&mut self, target: &Target, tags: &[String]) {
+        for item in &mut self.items {
+            let chosen = match target {
+                Target::Live => false,
+                Target::Clip { recording, number } => {
+                    &item.session.id == recording && item.number == *number
+                }
+                Target::Recording(recording) => &item.session.id == recording,
+            };
+            if chosen {
+                item.tags = tags.to_vec();
+            }
         }
     }
 
@@ -258,6 +296,7 @@ impl Item {
             saved: clip.span,
             span: clip.span,
             tossed: clip.tossed,
+            tags: clip.tags.clone(),
             view: clip.span,
             undo: Vec::new(),
         };
@@ -339,7 +378,8 @@ mod tests {
     /// An old single clip, then a minute long recording with clips at 5-8 and 30-40 seconds.
     fn viewer() -> Viewer {
         let log = EventLog::in_memory().unwrap();
-        let mut single = Session::start(&log, "a", Kind::Single, Path::new("a.mkv"), 30.0).unwrap();
+        let mut single =
+            Session::start(&log, "a", Kind::Single, Path::new("a.mkv"), 30.0, &[]).unwrap();
         single.stop(&log, 4000).unwrap();
         let video = Path::new("r/recording.mkv");
         let mut recording = Session::start(
@@ -348,10 +388,11 @@ mod tests {
             Kind::Recording,
             video,
             25.0,
+            &[],
         )
         .unwrap();
         for at in [5000, 8000, 30_000, 40_000] {
-            recording.toggle_clip(&log, at).unwrap();
+            recording.toggle_clip(&log, at, &[]).unwrap();
         }
         recording.stop(&log, 60_000).unwrap();
         Viewer::open(&Session::all(&log).unwrap()).unwrap()
@@ -402,6 +443,29 @@ mod tests {
             viewer.press(Key::Later);
         }
         assert_eq!(viewer.item().span, span(7800, 8000));
+    }
+
+    #[test]
+    fn tags_go_to_one_clip_or_to_the_whole_recording() {
+        let mut viewer = viewer();
+        let hades = vec![String::from("Hades")];
+        let Effect::Tag(one, _) = viewer.press(Key::TagClip) else {
+            panic!()
+        };
+        viewer.set_tags(&one, &hades);
+        assert_eq!(viewer.item().tags, hades);
+        viewer.press(Key::Next);
+        assert!(viewer.item().tags.is_empty());
+
+        let Effect::Tag(all, _) = viewer.press(Key::TagRecording) else {
+            panic!()
+        };
+        viewer.set_tags(&all, &hades);
+        assert_eq!(viewer.item().tags, hades);
+        // The single clip belongs to no recording.
+        viewer.press(Key::Previous);
+        viewer.press(Key::Previous);
+        assert!(viewer.item().is_single() && viewer.item().tags.is_empty());
     }
 
     #[test]

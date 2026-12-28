@@ -10,7 +10,7 @@ use touchstone_capture::{
     DeviceScan, VideoMode, capture_frame, find_video_device, scan_video_devices, sound_inputs,
 };
 use touchstone_core::Config;
-use touchstone_library::default_log_path;
+use touchstone_library::{Session, default_log_path, parse_tags};
 use touchstone_log::EventLog;
 use touchstone_media::install;
 use touchstone_record::save_screenshot;
@@ -27,6 +27,8 @@ Getting ready:
 
 Using it:
   screenshot [DEVICE]   Save one frame as a PNG. DEVICE is part of a name, or a path
+  clips [TAGS]          List clips, or only those with all of these tags, such as
+                        \"Elden Ring, Boss Run\"
   log                   Show the newest events, such as recordings and clips";
 
 type Outcome = Result<ExitCode, Box<dyn Error>>;
@@ -41,6 +43,8 @@ fn main() -> ExitCode {
         ["devices"] => devices(),
         ["config"] => config(),
         ["config", "init"] => config_init(),
+        ["clips"] => clips(""),
+        ["clips", tags @ ..] => clips(&tags.join(" ")),
         ["log"] => log(),
         ["screenshot"] => screenshot(None),
         ["screenshot", device] if !device.starts_with('-') => screenshot(Some(device)),
@@ -109,6 +113,33 @@ fn devices() -> Outcome {
     }
     for name in inputs {
         println!("  {name}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn clips(wanted: &str) -> Outcome {
+    let wanted = parse_tags(&wanted.to_lowercase());
+    let sessions = match default_log_path().filter(|path| path.exists()) {
+        Some(path) => Session::all(&EventLog::open(&path)?)?,
+        None => Vec::new(),
+    };
+    let mut count = 0;
+    for session in sessions.iter().filter(|session| session.finished) {
+        for clip in session.clips.iter().filter(|clip| !clip.tossed) {
+            let tags: Vec<String> = clip.tags.iter().map(|tag| tag.to_lowercase()).collect();
+            if !wanted.iter().all(|tag| tags.contains(tag)) {
+                continue;
+            }
+            count += 1;
+            let seconds = (clip.span.end_ms - clip.span.start_ms) as f64 / 1000.0;
+            println!("{}", session.clip_file(clip.number).display());
+            println!("    {seconds:.1} s   {}", clip.tags.join(", "));
+        }
+    }
+    match count {
+        0 => println!("No clips found."),
+        1 => println!("\n1 clip"),
+        n => println!("\n{n} clips"),
     }
     Ok(ExitCode::SUCCESS)
 }

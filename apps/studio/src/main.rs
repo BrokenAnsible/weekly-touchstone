@@ -6,6 +6,7 @@ mod news;
 mod recorder;
 mod screenshot;
 mod sound;
+mod tag_box;
 mod viewer;
 mod viewer_screen;
 
@@ -18,6 +19,7 @@ use recorder::{Command, Progress, Recorder};
 use rune::tok::{self, type_};
 use rune::{AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, el, row, text};
 use sound::Sound;
+use tag_box::{TagBox, Target};
 use touchstone_core::{Config, Keys};
 use touchstone_library::Kind;
 use viewer_screen::ViewerScreen;
@@ -38,11 +40,14 @@ struct Studio {
     inbox: Receiver<String>,
     /// Open in place of the live preview.
     viewer: Option<ViewerScreen>,
+    /// Open while tags are being typed. Other keys then only type.
+    tag_box: Option<TagBox>,
 
     // What the window last showed, so it only rebuilds when something changes.
     status: Status,
     progress: Option<String>,
     meter: Meter,
+    tags: Vec<String>,
     message: Option<Message>,
 }
 
@@ -60,6 +65,7 @@ struct Bindings {
     screenshot: Chord,
     listen: Chord,
     viewer: Chord,
+    tags: Chord,
 }
 
 impl Bindings {
@@ -73,6 +79,7 @@ impl Bindings {
             screenshot: chord("screenshot", &keys.screenshot)?,
             listen: chord("listen", &keys.listen)?,
             viewer: chord("viewer", &keys.viewer)?,
+            tags: chord("tags", &keys.tags)?,
         })
     }
 }
@@ -111,11 +118,32 @@ impl Studio {
             news: News::new(sender),
             inbox,
             viewer: None,
+            tag_box: None,
             status: Status::Starting,
             progress: None,
             meter: Meter::default(),
+            tags: Vec::new(),
             message: None,
         })
+    }
+}
+
+impl Studio {
+    fn open_tag_box(&mut self, target: Target, tags: &[String], tx: &mut Tx) {
+        self.tag_box = Some(TagBox::open(target, tags, tx));
+    }
+
+    fn close_tag_box(&mut self, save: bool, tx: &mut Tx) {
+        tx.instant();
+        tx.blur();
+        let Some(tag_box) = self.tag_box.take().filter(|_| save) else {
+            return;
+        };
+        let tags = tag_box.tags();
+        if let Some(viewer) = &mut self.viewer {
+            viewer.set_tags(&tag_box.target, &tags);
+        }
+        self.recorder.send(Command::Tag(tag_box.target, tags));
     }
 }
 
@@ -153,6 +181,11 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     if let Some(viewer) = &mut studio.viewer {
         changed |= viewer.poll();
     }
+    let tags = studio.recorder.tags();
+    if tags != studio.tags {
+        studio.tags = tags;
+        changed = true;
+    }
     let meter = Meter {
         label: describe_sound(&studio.sound),
         step: (studio.sound.level() * METER_STEPS).round() as u32,
@@ -181,8 +214,15 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
 fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     // Keys act at once. A fade between screens would only get in the way.
     tx.instant();
+    if studio.tag_box.is_some() {
+        return false;
+    }
     if let Some(viewer) = &mut studio.viewer {
         let used = viewer.on_key(event, &studio.recorder, &studio.news);
+        if let Some((target, tags)) = viewer.take_tag_request() {
+            studio.open_tag_box(target, &tags, tx);
+            return used;
+        }
         if viewer.is_closed() {
             studio.viewer = None;
             studio.sound.hush(false);
@@ -191,6 +231,11 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         return used;
     }
     let is = |chord: &Chord| chord.matches(event);
+    if is(&studio.keys.tags) {
+        let tags = studio.recorder.tags();
+        studio.open_tag_box(Target::Live, &tags, tx);
+        return true;
+    }
     let action: fn(&mut Studio) = if is(&studio.keys.record) {
         |studio| {
             studio
@@ -245,7 +290,7 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
     let theme = tok::theme(true);
     let message = studio.message.as_ref().map(|message| message.text.as_str());
     if let Some(viewer) = &studio.viewer {
-        return viewer.view(message);
+        return viewer.view(message, studio.tag_box.as_ref());
     }
     let capturing = studio.recorder.progress().map(|progress| progress.kind);
     let status = match &studio.progress {
@@ -276,7 +321,11 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                 .gap(4.0)
                 .child(status)
                 .child(meter(&studio.meter, theme.text_secondary))
-                .child(line(hint, theme.text_secondary)),
+                .child(line(tag_box::describe(&studio.tags), theme.text))
+                .child(match &studio.tag_box {
+                    Some(tag_box) => tag_box.view(),
+                    None => line(hint, theme.text_secondary),
+                }),
         )
 }
 
@@ -329,6 +378,7 @@ fn describe_keys(keys: &Keys, capturing: Option<Kind>) -> String {
         (&keys.clip, clip),
         (&keys.screenshot, "screenshot"),
         (&keys.listen, "listen"),
+        (&keys.tags, "tags"),
     ];
     if idle {
         hints.push((&keys.viewer, "view clips"));
@@ -374,7 +424,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Weekly Touchstone", (960.0, 700.0), Studio::new, view)
+        ..AppSpec::new("Weekly Touchstone", (960.0, 740.0), Studio::new, view)
     });
 }
 
@@ -398,7 +448,7 @@ mod tests {
         window.frame(0.0);
         let [_, _, width, height] = window.presented("preview").unwrap().0;
         assert_eq!(width, 960.0);
-        assert!(height > 480.0 && height < 630.0, "got {height}");
+        assert!(height > 460.0 && height < 630.0, "got {height}");
     }
 
     #[test]
@@ -444,7 +494,7 @@ mod tests {
         let hints = describe_keys(&keys, Some(Kind::Recording));
         assert_eq!(
             hints,
-            "CTRL+SHIFT+R: stop   C: start or stop a clip   S: screenshot   M: listen"
+            "CTRL+SHIFT+R: stop   C: start or stop a clip   S: screenshot   M: listen   T: tags"
         );
 
         keys.clip = "ctrl+nonsense".into();
