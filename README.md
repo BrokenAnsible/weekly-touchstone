@@ -1,0 +1,191 @@
+# Weekly Touchstone
+
+A minimal video capture studio for people who play games, driven from the keyboard.
+
+Plug in a capture card or webcam, see it live, and press one key to record, clip or
+take a screenshot. Mark clips while you play, and they are cut for you when you stop.
+
+![The live view, with tags set and the keys listed below the video](docs/images/live-view.png)
+
+- **Live preview** with a sound meter
+- **Clips at any time**, whether or not you are recording
+- **Automatic export** of every clip when a recording stops
+- **A clip viewer** for pulling a clip's start and end out into the recording around it
+- **Tags** that follow everything you capture, so you can find it later
+- **Hardware encoding** on NVIDIA and AMD graphics, with a fallback that needs neither
+- **A full history** of every change, so an edited clip can always be put back
+
+## Status
+
+Weekly Touchstone is young, and it is developed on Linux (CachyOS, KDE, Wayland).
+
+- **Linux** works.
+- **Windows** is planned. Video capture has not been written for it yet.
+- **Formats:** devices that send MJPEG or YUYV video. NV12, which some capture cards use,
+  is not supported yet.
+- **Keys** work while the window is focused. There are no global hotkeys yet.
+
+## Quick start
+
+You need the two programs, `touchstone` and `touchstone-studio`. There is no download yet,
+so for now you build them once by following [BUILDING.md](BUILDING.md). After that you do
+not need Rust or Cargo to use them.
+
+Get everything ready:
+
+```sh
+touchstone setup
+```
+
+This downloads a tested copy of FFmpeg (about 350 MB once unpacked), writes a config file,
+and checks that your encoder, camera, sound and folders all work.
+
+![A terminal showing the checks that setup runs, all of them passing](docs/images/doctor.png)
+
+Then open the app:
+
+```sh
+touchstone-studio
+```
+
+## Using it
+
+### Keys
+
+| Key | What it does |
+|---|---|
+| `R` | Start or stop recording |
+| `C` | Start or stop a clip |
+| `S` | Take a screenshot |
+| `T` | Set tags |
+| `M` | Listen to the sound input, on or off |
+| `V` | Open the clip viewer |
+
+Use headphones with `M` if your sound input is a microphone, or it may squeal.
+
+### Tag what you are playing
+
+The app opens with no tags. Press `T`, type them with commas in between, and press
+`Enter`. Everything you capture from then on gets them.
+
+![The tag line open under the live video, with a few tags typed in](docs/images/tags.png)
+
+You can change tags while recording. Each clip keeps the ones that were on when it started.
+
+### Record, and mark clips as you go
+
+Press `R` to record. When something good happens, press `C` at the start and `C` again at
+the end, as many times as you like. When you press `R` to stop, every clip is exported.
+
+![Recording, with a clip being marked and both timers running](docs/images/recording.png)
+
+### Clip without recording
+
+Press `C` on its own to start a clip, and again to save it. There is no recording around
+it, so its start and end cannot be moved later.
+
+### Fix a clip
+
+Pressed `C` too late? Press `V`. The viewer shows your clip in green, with up to ten more
+seconds of the recording on each side.
+
+![The clip viewer, paused, with the start of the clip selected](docs/images/clip-viewer.png)
+
+The end you are moving is yellow, and the picture shows exactly where the cut will be.
+Pull it out to bring back what you missed, or in to tighten the clip.
+
+![The clip viewer after moving the end, showing how far it has moved](docs/images/clip-viewer-moved.png)
+
+| Key | What it does |
+|---|---|
+| `H` / `L` | Move the chosen end earlier or later |
+| `Shift+H` / `Shift+L` | The same, by one frame |
+| `Tab` | Switch between the start and the end |
+| `Space` | Play or pause |
+| `J` / `K` | Next or previous clip |
+| `U` | Undo |
+| `O` | Go back to the clip as you first marked it |
+| `Enter` | Save, and go to the next clip |
+| `X` | Toss the clip, or bring it back |
+| `T` / `Shift+T` | Change the tags of this clip, or of the whole recording |
+| `Esc` | Back to the live view |
+
+Saving replaces the clip's file. The recording is never changed, so any earlier version of
+a clip can be made again for as long as you keep the recording.
+
+### Find clips by tag
+
+```sh
+touchstone clips "Elden Ring, Boss Run"
+```
+
+This lists every clip that has all of those tags, and where its file is.
+
+## Where things are saved
+
+| What | Where |
+|---|---|
+| Recordings and their clips | `~/Videos/weekly-touchstone/<date and time>/` |
+| Clips taken on their own | `~/Videos/weekly-touchstone/clips/` |
+| Screenshots | `~/Pictures/weekly-touchstone/` |
+| Settings | `~/.config/weekly-touchstone/config.toml` |
+| History and FFmpeg | `~/.local/share/weekly-touchstone/` |
+
+## Settings
+
+`setup` writes a config file with every setting explained. You can change the keys,
+folders, encoder, camera and sound input. For example:
+
+```toml
+[video]
+device = "HD Video"      # part of the device's name
+
+[folders]
+recordings = "~/Clips"
+
+[keys]
+record = "f5"
+clip = "ctrl+k"
+```
+
+Restart the app after a change. If the file has a mistake in it, the app says which line
+it is on and uses the defaults.
+
+## Commands
+
+Run these in a terminal as `touchstone <command>`.
+
+| Command | What it does |
+|---|---|
+| `setup` | Download FFmpeg, write a config file and run `doctor` |
+| `doctor` | Check that everything needed is there and working |
+| `devices` | List video devices and sound inputs |
+| `config` | Check the config file |
+| `config init` | Write a config file |
+| `screenshot [DEVICE]` | Save one frame without opening the app |
+| `clips [TAGS]` | List clips, or only those with all of these tags |
+| `log` | Show the newest events |
+
+## If something is wrong
+
+Run `touchstone doctor` first. It tests each part by using it.
+
+- **The camera is in use.** Only one app can use it at a time, so close OBS or any browser
+  tab that has it open.
+- **Permission denied on the camera.** Your user may need to be in the `video` group:
+  `sudo usermod -aG video $USER`, then log out and back in.
+- **The wrong camera or microphone.** Run `touchstone devices`, and put part of the right name in the
+  config file.
+
+## Building it yourself
+
+See [BUILDING.md](BUILDING.md) for how to compile it, run the tests and find your way
+around the code.
+
+## License
+
+Weekly Touchstone is free to use, change and share under the [MIT License](LICENSE).
+
+It is built with [Rune](https://github.com/anomalyco/rune), which is also MIT licensed.
+FFmpeg is not part of this project. `setup` downloads it separately from
+[BtbN's builds](https://github.com/BtbN/FFmpeg-Builds), which are under the GPL.
