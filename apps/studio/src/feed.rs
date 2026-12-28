@@ -1,6 +1,7 @@
 //! Reads the camera on its own thread, so the window never waits for it.
 
 use std::error::Error;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,6 +34,7 @@ pub struct Feed {
     /// Frames per second the camera promised.
     fps: Arc<Mutex<Option<f64>>>,
     pub tape: Tape,
+    hidden: Arc<AtomicBool>,
 }
 
 impl Feed {
@@ -43,6 +45,7 @@ impl Feed {
             latest: Arc::default(),
             fps: Arc::default(),
             tape: Tape::default(),
+            hidden: Arc::default(),
         }
     }
 
@@ -53,6 +56,12 @@ impl Feed {
     /// The newest frame, or `None` when the camera is not running.
     pub fn latest_frame(&self) -> Option<Arc<Frame>> {
         self.latest.lock().unwrap().clone()
+    }
+
+    /// Stops preparing pictures that nobody can see. The camera keeps running, so the
+    /// preview is back at once.
+    pub fn hide(&self, hidden: bool) {
+        self.hidden.store(hidden, Ordering::Relaxed);
     }
 
     pub fn fps(&self) -> Option<f64> {
@@ -90,6 +99,11 @@ impl Feed {
         loop {
             let frame = Arc::new(source.next_frame()?);
             let captured = Instant::now();
+            if self.hidden.load(Ordering::Relaxed) {
+                frames = 0;
+                since = captured;
+                continue;
+            }
             // One damaged frame is not worth stopping for.
             let Ok(image) = frame.to_rgba() else { continue };
             let (width, height) = image.dimensions();

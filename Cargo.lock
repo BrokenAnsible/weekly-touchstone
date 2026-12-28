@@ -2265,6 +2265,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "touchstone-play"
+version = "0.1.0"
+dependencies = [
+ "touchstone-capture",
+ "touchstone-media",
+]
+
+[[package]]
 name = "touchstone-record"
 version = "0.1.0"
 dependencies = [
@@ -2288,6 +2296,7 @@ dependencies = [
  "touchstone-library",
  "touchstone-log",
  "touchstone-media",
+ "touchstone-play",
  "touchstone-record",
 ]
 

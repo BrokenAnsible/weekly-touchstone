@@ -31,6 +31,8 @@ pub struct Sound {
     /// Loudness from 0 to 1, stored as the bits of an `f32`.
     level: Arc<AtomicU32>,
     listening: Arc<AtomicBool>,
+    /// Set while the viewer plays, so live sound does not talk over it.
+    hushed: Arc<AtomicBool>,
 }
 
 impl Sound {
@@ -45,6 +47,10 @@ impl Sound {
 
     pub fn is_listening(&self) -> bool {
         self.listening.load(Ordering::Relaxed)
+    }
+
+    pub fn hush(&self, hushed: bool) {
+        self.hushed.store(hushed, Ordering::Relaxed);
     }
 
     /// Turns the speakers on or off, and returns whether they are now on.
@@ -89,7 +95,7 @@ impl Sound {
         loop {
             let chunk = source.next_chunk(Duration::from_millis(200))?;
 
-            if !self.is_listening() {
+            if !self.is_listening() || self.hushed.load(Ordering::Relaxed) {
                 monitor = None;
             } else if monitor.is_none() {
                 match Monitor::open(source.rate) {

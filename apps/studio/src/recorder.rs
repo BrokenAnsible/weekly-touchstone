@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use jiff::ZonedDateTime;
 use touchstone_capture::{AudioChunk, Frame};
 use touchstone_core::{Config, EncoderChoice};
-use touchstone_library::{Session, default_log_path, log_screenshot};
+use touchstone_library::{Kind, Session, Span, default_log_path, log_screenshot};
 use touchstone_log::EventLog;
 use touchstone_media::{Encoder, video_duration_ms};
 use touchstone_record::Recording;
@@ -29,11 +29,22 @@ pub enum Command {
     ToggleRecording(Instant),
     ToggleClip(Instant),
     ScreenshotSaved(PathBuf, Instant),
+    Trim {
+        recording: String,
+        number: usize,
+        span: Span,
+    },
+    Toss {
+        recording: String,
+        number: usize,
+        tossed: bool,
+    },
 }
 
 /// What the window shows about the recording.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Progress {
+    pub kind: Kind,
     pub started: Instant,
     /// Clips finished so far.
     pub clips: usize,
@@ -87,6 +98,7 @@ impl Tape {
 pub struct Recorder {
     commands: Sender<Command>,
     progress: Arc<Mutex<Option<Progress>>>,
+    sessions: Arc<Mutex<Vec<Session>>>,
 }
 
 impl Recorder {
@@ -95,6 +107,7 @@ impl Recorder {
         let recorder = Self {
             commands,
             progress: Arc::default(),
+            sessions: Arc::default(),
         };
         (recorder, receiver)
     }
@@ -107,6 +120,11 @@ impl Recorder {
         *self.progress.lock().unwrap()
     }
 
+    /// Everything captured so far, oldest first.
+    pub fn sessions(&self) -> Vec<Session> {
+        self.sessions.lock().unwrap().clone()
+    }
+
     pub fn start(
         &self,
         config: Config,
@@ -115,15 +133,20 @@ impl Recorder {
         sound: Sound,
         news: News,
     ) {
-        let progress = self.progress.clone();
+        let (progress, sessions) = (self.progress.clone(), self.sessions.clone());
         thread::spawn(move || {
             let mut worker = match Worker::new(config, feed, sound, news.clone(), progress) {
                 Ok(worker) => worker,
                 Err(error) => return news.say(format!("Recording is off: {error}")),
             };
+            worker.publish(&sessions);
             loop {
                 let outcome = match commands.recv_timeout(CHECK_EVERY) {
-                    Ok(command) => worker.handle(command),
+                    Ok(command) => {
+                        let outcome = worker.handle(command);
+                        worker.publish(&sessions);
+                        outcome
+                    }
                     Err(RecvTimeoutError::Timeout) => worker.check(),
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
@@ -187,9 +210,35 @@ impl Worker {
 
     fn handle(&mut self, command: Command) -> Outcome {
         match command {
-            Command::ToggleRecording(at) if self.session.is_none() => self.start(at),
-            Command::ToggleRecording(at) => self.stop(at),
-            Command::ToggleClip(at) => self.toggle_clip(at),
+            Command::ToggleRecording(at) => match self.session.as_ref().map(|s| s.kind) {
+                None => self.start(Kind::Recording, at),
+                Some(Kind::Recording) => self.stop(at),
+                // Finish the clip, then start recording from the same moment.
+                Some(Kind::Single) => {
+                    self.stop(at)?;
+                    self.start(Kind::Recording, at)
+                }
+            },
+            Command::ToggleClip(at) => match self.session.as_ref().map(|s| s.kind) {
+                None => self.start(Kind::Single, at),
+                Some(Kind::Recording) => self.mark_clip(at),
+                Some(Kind::Single) => self.stop(at),
+            },
+            Command::Trim {
+                recording,
+                number,
+                span,
+            } => {
+                let mut session = self.find(&recording)?;
+                session.trim(&self.log, number, span)?;
+                self.export(&session)?;
+                Ok(())
+            }
+            Command::Toss {
+                recording,
+                number,
+                tossed,
+            } => self.toss(&recording, number, tossed),
             Command::ScreenshotSaved(path, at) => {
                 let during = self.session.as_ref().zip(self.progress());
                 let during = during.map(|(s, p)| (s.id.as_str(), millis(p.started, at)));
@@ -210,7 +259,7 @@ impl Worker {
         Ok(())
     }
 
-    fn start(&mut self, at: Instant) -> Outcome {
+    fn start(&mut self, kind: Kind, at: Instant) -> Outcome {
         let Some((frame, fps)) = self.feed.latest_frame().zip(self.feed.fps()) else {
             self.news.say("Cannot record: the camera is not running");
             return Ok(());
@@ -222,34 +271,40 @@ impl Worker {
             .config
             .folders
             .recordings()
-            .ok_or("could not find your Videos folder")?
-            .join(&id);
-        fs::create_dir_all(&folder)?;
-        let video = folder.join("recording.mkv");
+            .ok_or("could not find your Videos folder")?;
+        let video = match kind {
+            Kind::Recording => folder.join(&id).join("recording.mkv"),
+            Kind::Single => folder.join("clips").join(format!("{id}.recording.mkv")),
+        };
+        fs::create_dir_all(video.parent().unwrap_or(&folder))?;
 
         let sound_rate = self.sound.input().map(|input| input.rate);
         let recording = Recording::start(&video, at, &frame, fps, sound_rate, &self.encoder)?;
         recording.push(frame, at);
-        self.session = Some(Session::start(&self.log, &id, &video)?);
+        self.session = Some(Session::start(&self.log, &id, kind, &video, fps)?);
         self.feed.tape.insert(Rolling {
             recording,
             sound_rate,
         });
         self.set_progress(Some(Progress {
+            kind,
             started: at,
             clips: 0,
             clip_started: None,
         }));
+        let what = match kind {
+            Kind::Recording => "Recording",
+            Kind::Single => "Clipping",
+        };
         self.news
-            .say(format!("Recording with {}", self.encoder.name()));
+            .say(format!("{what} with {}", self.encoder.name()));
         Ok(())
     }
 
-    fn toggle_clip(&mut self, at: Instant) -> Outcome {
+    fn mark_clip(&mut self, at: Instant) -> Outcome {
         let Some((session, mut progress)) =
             self.session.as_mut().zip(*self.progress.lock().unwrap())
         else {
-            self.news.say("Start recording first, then mark clips");
             return Ok(());
         };
         let (number, open) = session.toggle_clip(&self.log, millis(progress.started, at))?;
@@ -276,9 +331,11 @@ impl Worker {
             // Keep whatever made it to disk.
             Err(_) => session.recover(&self.log, video_duration_ms(&session.video).unwrap_or(0))?,
         }
-        let clips = session.queue_clips(&self.log)?;
-        let _ = self.clip_exports.send(());
+        let clips = self.export(&session)?;
         finished?;
+        if session.kind == Kind::Single {
+            return Ok(());
+        }
         self.news.say(match clips {
             0 => format!("Saved {}", session.video.display()),
             1 => "Recording saved, exporting 1 clip".into(),
@@ -287,12 +344,61 @@ impl Worker {
         Ok(())
     }
 
+    /// Tosses a clip or brings it back. The file goes, but the log can remake it. A clip
+    /// taken on its own has no recording to remake it from, so its file is kept aside.
+    fn toss(&mut self, recording: &str, number: usize, tossed: bool) -> Outcome {
+        let mut session = self.find(recording)?;
+        session.set_tossed(&self.log, number, tossed)?;
+        let (file, aside) = (session.clip_file(number), session.tossed_file());
+        match (session.kind, tossed) {
+            (Kind::Recording, true) => ignore_missing(fs::remove_file(&file))?,
+            (Kind::Single, true) => {
+                fs::create_dir_all(aside.parent().unwrap_or(&aside))?;
+                ignore_missing(fs::rename(&file, &aside))?;
+            }
+            (Kind::Recording, false) => {}
+            (Kind::Single, false) => ignore_missing(fs::rename(&aside, &file))?,
+        }
+        if tossed {
+            self.news.say("Tossed. X brings it back");
+        } else {
+            self.export(&session)?;
+        }
+        Ok(())
+    }
+
+    fn find(&self, id: &str) -> Result<Session, Box<dyn Error>> {
+        Ok(Session::load(&self.log, id)?.ok_or("that recording is not in the log")?)
+    }
+
+    /// Queues whatever needs exporting, and returns how many clips there are.
+    fn export(&self, session: &Session) -> Result<usize, Box<dyn Error>> {
+        let clips = session.queue_clips(&self.log)?;
+        let _ = self.clip_exports.send(());
+        Ok(clips)
+    }
+
+    /// Lets the window see the newest list of recordings.
+    fn publish(&self, sessions: &Mutex<Vec<Session>>) {
+        match Session::all(&self.log) {
+            Ok(all) => *sessions.lock().unwrap() = all,
+            Err(error) => self.news.say(error.to_string()),
+        }
+    }
+
     fn progress(&self) -> Option<Progress> {
         *self.progress.lock().unwrap()
     }
 
     fn set_progress(&self, progress: Option<Progress>) {
         *self.progress.lock().unwrap() = progress;
+    }
+}
+
+fn ignore_missing(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
     }
 }
 

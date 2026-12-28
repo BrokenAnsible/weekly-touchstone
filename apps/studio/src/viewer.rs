@@ -1,0 +1,422 @@
+//! The clip viewer: watch clips, and pull their ends out into the recording around them.
+//!
+//! This file only decides what should happen. The window carries it out.
+
+use touchstone_library::{Kind, Session, Span};
+use touchstone_play::Loop;
+
+/// How much recording to show on each side of a clip.
+const GRACE_MS: i64 = 10_000;
+const STEP_MS: f64 = 500.0;
+const SHORTEST_MS: i64 = 200;
+/// After moving the end, play this much of the run-up to it.
+const RUN_UP_MS: i64 = 1500;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Edge {
+    Start,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Key {
+    Earlier,
+    Later,
+    EarlierFrame,
+    LaterFrame,
+    SwitchEdge,
+    Pause,
+    Next,
+    Previous,
+    Toss,
+    Undo,
+    Original,
+    Save,
+    Close,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    Nothing,
+    Play(Loop),
+    Pause,
+    Trim {
+        recording: String,
+        number: usize,
+        span: Span,
+        /// The clip to show next.
+        then: Loop,
+    },
+    Toss {
+        recording: String,
+        number: usize,
+        tossed: bool,
+    },
+    Say(&'static str),
+    Close,
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    session: Session,
+    pub number: usize,
+    original: Span,
+    saved: Span,
+    pub span: Span,
+    pub tossed: bool,
+    /// The part of the recording on show.
+    pub view: Span,
+    undo: Vec<Span>,
+}
+
+pub struct Viewer {
+    items: Vec<Item>,
+    index: usize,
+    pub edge: Edge,
+    warned: bool,
+}
+
+impl Viewer {
+    /// Shows the newest recording's first clip. `None` if there are no clips at all.
+    pub fn open(sessions: &[Session]) -> Option<Self> {
+        let finished = sessions.iter().filter(|session| session.finished);
+        let items: Vec<Item> = finished
+            .flat_map(|session| {
+                session
+                    .clips
+                    .iter()
+                    .map(|clip| Item::new(session, clip.number))
+            })
+            .flatten()
+            .collect();
+        let newest = &items.last()?.session.id;
+        let index = items.iter().position(|item| &item.session.id == newest)?;
+        Some(Self {
+            items,
+            index,
+            edge: Edge::Start,
+            warned: false,
+        })
+    }
+
+    pub fn item(&self) -> &Item {
+        &self.items[self.index]
+    }
+
+    /// Which clip this is, counting from 1, and how many there are.
+    pub fn place(&self) -> (usize, usize) {
+        (self.index + 1, self.items.len())
+    }
+
+    pub fn press(&mut self, key: Key) -> Effect {
+        let warned = std::mem::take(&mut self.warned);
+        match key {
+            Key::Earlier => self.nudge(-STEP_MS),
+            Key::Later => self.nudge(STEP_MS),
+            Key::EarlierFrame => self.nudge(-1000.0 / self.item().session.fps),
+            Key::LaterFrame => self.nudge(1000.0 / self.item().session.fps),
+            Key::SwitchEdge => {
+                self.edge = match self.edge {
+                    Edge::Start => Edge::End,
+                    Edge::End => Edge::Start,
+                };
+                self.play_edge()
+            }
+            Key::Pause => Effect::Pause,
+            Key::Next => self.go(1),
+            Key::Previous => self.go(-1),
+            Key::Toss => {
+                let item = &mut self.items[self.index];
+                item.tossed = !item.tossed;
+                Effect::Toss {
+                    recording: item.session.id.clone(),
+                    number: item.number,
+                    tossed: item.tossed,
+                }
+            }
+            Key::Undo => match self.items[self.index].undo.pop() {
+                Some(span) => {
+                    self.items[self.index].set(span);
+                    self.play_edge()
+                }
+                None => Effect::Say("Nothing to undo. O goes back to the original clip"),
+            },
+            Key::Original => {
+                let original = self.item().original;
+                self.change(original)
+            }
+            Key::Save => self.save(),
+            Key::Close if !warned && self.items.iter().any(Item::is_changed) => {
+                self.warned = true;
+                Effect::Say("Some changes are not saved. Press Esc again to drop them")
+            }
+            Key::Close => Effect::Close,
+        }
+    }
+
+    /// Plays the current clip from its start.
+    pub fn play(&self) -> Loop {
+        self.item().play_from(self.item().span.start_ms)
+    }
+
+    fn play_edge(&self) -> Effect {
+        let span = self.item().span;
+        let from = match self.edge {
+            Edge::Start => span.start_ms,
+            Edge::End => (span.end_ms - RUN_UP_MS).max(span.start_ms),
+        };
+        Effect::Play(self.item().play_from(from))
+    }
+
+    fn nudge(&mut self, by_ms: f64) -> Effect {
+        let item = self.item();
+        let by = by_ms.round() as i64;
+        let mut span = item.span;
+        match self.edge {
+            Edge::Start => {
+                span.start_ms = (span.start_ms + by).min(span.end_ms - SHORTEST_MS).max(0);
+            }
+            Edge::End => {
+                span.end_ms = (span.end_ms + by)
+                    .max(span.start_ms + SHORTEST_MS)
+                    .min(item.session.duration_ms);
+            }
+        }
+        self.change(span)
+    }
+
+    fn change(&mut self, span: Span) -> Effect {
+        let item = &mut self.items[self.index];
+        if item.session.kind == Kind::Single {
+            return Effect::Say("This clip was taken on its own, so there is no more to show");
+        }
+        if item.tossed {
+            return Effect::Say("This clip is tossed. X brings it back");
+        }
+        if span == item.span {
+            return Effect::Nothing;
+        }
+        item.undo.push(item.span);
+        item.set(span);
+        self.play_edge()
+    }
+
+    fn go(&mut self, by: isize) -> Effect {
+        let index = self.index.saturating_add_signed(by);
+        if index == self.index || index >= self.items.len() {
+            return Effect::Say(if by > 0 {
+                "That was the last clip"
+            } else {
+                "This is the first clip"
+            });
+        }
+        self.index = index;
+        self.edge = Edge::Start;
+        Effect::Play(self.play())
+    }
+
+    fn save(&mut self) -> Effect {
+        if !self.item().is_changed() {
+            return self.go(1);
+        }
+        let item = &mut self.items[self.index];
+        item.saved = item.span;
+        item.undo.clear();
+        let (recording, number, span) = (item.session.id.clone(), item.number, item.span);
+        if self.index + 1 < self.items.len() {
+            self.index += 1;
+            self.edge = Edge::Start;
+        }
+        Effect::Trim {
+            recording,
+            number,
+            span,
+            then: self.play(),
+        }
+    }
+}
+
+impl Item {
+    fn new(session: &Session, number: usize) -> Option<Self> {
+        let clip = session.clip(number)?;
+        let mut item = Self {
+            session: session.clone(),
+            number,
+            original: clip.original,
+            saved: clip.span,
+            span: clip.span,
+            tossed: clip.tossed,
+            view: clip.span,
+            undo: Vec::new(),
+        };
+        item.show_grace();
+        Some(item)
+    }
+
+    pub fn is_changed(&self) -> bool {
+        self.span != self.saved
+    }
+
+    pub fn is_single(&self) -> bool {
+        self.session.kind == Kind::Single
+    }
+
+    /// When it was recorded, such as `2026-12-28 15:10`.
+    pub fn taken(&self) -> String {
+        match self.session.id.split_once('_') {
+            Some((date, time)) => {
+                let time: Vec<&str> = time.split('-').take(2).collect();
+                format!("{date} {}", time.join(":"))
+            }
+            None => self.session.id.clone(),
+        }
+    }
+
+    fn set(&mut self, span: Span) {
+        self.span = span;
+        self.show_grace();
+    }
+
+    /// Shows more of the recording whenever an end reaches the edge of what is on show.
+    fn show_grace(&mut self) {
+        if self.is_single() {
+            return;
+        }
+        if self.span.start_ms <= self.view.start_ms {
+            self.view.start_ms = (self.span.start_ms - GRACE_MS).max(0);
+        }
+        if self.span.end_ms >= self.view.end_ms {
+            self.view.end_ms = (self.span.end_ms + GRACE_MS).min(self.session.duration_ms);
+        }
+    }
+
+    fn play_from(&self, from_ms: i64) -> Loop {
+        let video = match (self.session.kind, self.tossed) {
+            (Kind::Recording, _) => self.session.video.clone(),
+            (Kind::Single, false) => self.session.clip_file(self.number),
+            (Kind::Single, true) => self.session.tossed_file(),
+        };
+        Loop {
+            video,
+            fps: self.session.fps,
+            from_ms,
+            start_ms: self.span.start_ms,
+            end_ms: self.span.end_ms,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use touchstone_log::EventLog;
+
+    fn span(start_ms: i64, end_ms: i64) -> Span {
+        Span { start_ms, end_ms }
+    }
+
+    /// An old single clip, then a minute long recording with clips at 5-8 and 30-40 seconds.
+    fn viewer() -> Viewer {
+        let log = EventLog::in_memory().unwrap();
+        let mut single = Session::start(&log, "a", Kind::Single, Path::new("a.mkv"), 30.0).unwrap();
+        single.stop(&log, 4000).unwrap();
+        let video = Path::new("r/recording.mkv");
+        let mut recording = Session::start(
+            &log,
+            "2026-12-28_15-10-02-417",
+            Kind::Recording,
+            video,
+            25.0,
+        )
+        .unwrap();
+        for at in [5000, 8000, 30_000, 40_000] {
+            recording.toggle_clip(&log, at).unwrap();
+        }
+        recording.stop(&log, 60_000).unwrap();
+        Viewer::open(&Session::all(&log).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn opens_on_the_newest_recording_with_grace_around_the_clip() {
+        let viewer = viewer();
+        assert_eq!(viewer.place(), (2, 3));
+        // There are only 5 seconds before this clip.
+        assert_eq!(viewer.item().view, span(0, 18_000));
+        assert_eq!(viewer.item().taken(), "2026-12-28 15:10");
+        assert!(Viewer::open(&[]).is_none());
+    }
+
+    #[test]
+    fn a_panic_clip_can_be_pulled_out() {
+        let mut viewer = viewer();
+        viewer.press(Key::Next);
+        for _ in 0..20 {
+            viewer.press(Key::Earlier);
+        }
+        assert_eq!(viewer.item().span, span(20_000, 40_000));
+        // The start reached the edge, so ten more seconds appeared.
+        assert_eq!(viewer.item().view, span(10_000, 50_000));
+
+        viewer.press(Key::SwitchEdge);
+        let effect = viewer.press(Key::LaterFrame);
+        assert_eq!(viewer.item().span, span(20_000, 40_040));
+        let Effect::Play(what) = effect else {
+            panic!("{effect:?}")
+        };
+        assert_eq!((what.from_ms, what.start_ms), (38_540, 20_000));
+    }
+
+    #[test]
+    fn ends_stay_inside_the_recording_and_apart() {
+        let mut viewer = viewer();
+        for _ in 0..50 {
+            viewer.press(Key::Earlier);
+        }
+        assert_eq!(viewer.item().span.start_ms, 0);
+        for _ in 0..50 {
+            viewer.press(Key::Later);
+        }
+        assert_eq!(viewer.item().span, span(7800, 8000));
+    }
+
+    #[test]
+    fn undo_original_and_save() {
+        let mut viewer = viewer();
+        viewer.press(Key::Earlier);
+        viewer.press(Key::Earlier);
+        viewer.press(Key::Undo);
+        assert_eq!(viewer.item().span, span(4500, 8000));
+        let effect = viewer.press(Key::Save);
+        assert!(matches!(effect, Effect::Trim { number: 1, span: s, .. } if s == span(4500, 8000)));
+        // Saving moves on to the next clip.
+        assert_eq!(viewer.place(), (3, 3));
+
+        viewer.press(Key::Previous);
+        assert!(!viewer.item().is_changed());
+        viewer.press(Key::Original);
+        assert_eq!(viewer.item().span, span(5000, 8000));
+        assert!(viewer.item().is_changed());
+    }
+
+    #[test]
+    fn leaving_with_changes_needs_a_second_press() {
+        let mut viewer = viewer();
+        viewer.press(Key::Earlier);
+        assert!(matches!(viewer.press(Key::Close), Effect::Say(_)));
+        viewer.press(Key::Pause);
+        assert!(matches!(viewer.press(Key::Close), Effect::Say(_)));
+        assert_eq!(viewer.press(Key::Close), Effect::Close);
+    }
+
+    #[test]
+    fn single_and_tossed_clips_cannot_be_moved() {
+        let mut viewer = viewer();
+        viewer.press(Key::Toss);
+        assert!(matches!(viewer.press(Key::Earlier), Effect::Say(_)));
+        viewer.press(Key::Previous);
+        assert!(viewer.item().is_single());
+        assert!(matches!(viewer.press(Key::Later), Effect::Say(_)));
+        assert_eq!(viewer.item().span, span(0, 4000));
+    }
+}

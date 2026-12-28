@@ -62,6 +62,7 @@ pub struct Keys {
     pub clip: String,
     pub screenshot: String,
     pub listen: String,
+    pub viewer: String,
 }
 
 impl Default for Keys {
@@ -71,18 +72,20 @@ impl Default for Keys {
             clip: "c".into(),
             screenshot: "s".into(),
             listen: "m".into(),
+            viewer: "v".into(),
         }
     }
 }
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 4] {
+    pub fn all(&self) -> [(&'static str, &str); 5] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
             ("screenshot", &self.screenshot),
             ("listen", &self.listen),
+            ("viewer", &self.viewer),
         ]
     }
 }

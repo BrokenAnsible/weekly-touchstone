@@ -1,6 +1,7 @@
-//! What a recording is: when it ran and which clips were marked in it.
+//! What has been captured: recordings, and the clips in them.
 //!
-//! Everything here is rebuilt from the event log.
+//! Everything here is rebuilt from the event log. Changing a clip adds an event, so
+//! every earlier version can still be made again.
 
 use std::path::{Path, PathBuf};
 
@@ -13,17 +14,43 @@ pub fn default_log_path() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("weekly-touchstone").join("events.db"))
 }
 
-/// A marked stretch of a recording, in milliseconds from its start.
+/// A stretch of a recording, in milliseconds from its start.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Clip {
+pub struct Span {
     pub start_ms: i64,
     pub end_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Clip {
+    /// 1 for the first clip in the recording. Never changes.
+    pub number: usize,
+    /// Where it was marked while recording.
+    pub original: Span,
+    /// Where it is now.
+    pub span: Span,
+    pub tossed: bool,
+    /// The event that last changed it, or 0 if none has.
+    revision: i64,
+}
+
+/// How something was captured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// A full recording, with any number of clips marked in it.
+    Recording,
+    /// One clip taken on its own, with nothing around it to extend into.
+    Single,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     pub id: String,
+    pub kind: Kind,
+    /// The file being recorded to. A single clip's is only temporary.
     pub video: PathBuf,
+    pub fps: f64,
+    pub duration_ms: i64,
     pub clips: Vec<Clip>,
     /// Start of the clip being marked right now.
     pub open_clip: Option<i64>,
@@ -36,17 +63,37 @@ fn stream(id: &str) -> String {
 }
 
 impl Session {
-    pub fn start(log: &EventLog, id: &str, video: &Path) -> Result<Self> {
-        let payload = json!({ "id": id, "video": video.to_string_lossy() });
+    pub fn start(log: &EventLog, id: &str, kind: Kind, video: &Path, fps: f64) -> Result<Self> {
+        let payload = json!({
+            "id": id,
+            "video": video.to_string_lossy(),
+            "fps": fps,
+            "single": kind == Kind::Single,
+        });
         let version = log.append(&stream(id), 0, "recording.started", &payload)?;
-        Ok(Self {
-            id: id.into(),
-            video: video.into(),
+        let mut session = Self::blank(&payload);
+        session.version = version;
+        Ok(session)
+    }
+
+    fn blank(started: &Value) -> Self {
+        // Recordings from before single clips and frame rates were logged lack both.
+        let single = started["single"].as_bool().unwrap_or(false);
+        Self {
+            id: started["id"].as_str().unwrap_or_default().into(),
+            kind: if single {
+                Kind::Single
+            } else {
+                Kind::Recording
+            },
+            video: started["video"].as_str().unwrap_or_default().into(),
+            fps: started["fps"].as_f64().unwrap_or(30.0),
+            duration_ms: 0,
             clips: Vec::new(),
             open_clip: None,
             finished: false,
-            version,
-        })
+            version: 0,
+        }
     }
 
     /// Starts a clip, or stops the one being marked. Returns its number and
@@ -80,26 +127,75 @@ impl Session {
         )
     }
 
-    /// Queues an export for every clip. Safe to repeat.
+    /// Moves a clip's start and end. Going back to the original is a trim like any other.
+    pub fn trim(&mut self, log: &EventLog, number: usize, span: Span) -> Result<()> {
+        self.record(
+            log,
+            "clip.trimmed",
+            json!({ "clip": number, "start_ms": span.start_ms, "end_ms": span.end_ms }),
+        )
+    }
+
+    pub fn set_tossed(&mut self, log: &EventLog, number: usize, tossed: bool) -> Result<()> {
+        let kind = if tossed {
+            "clip.tossed"
+        } else {
+            "clip.restored"
+        };
+        self.record(log, kind, json!({ "clip": number }))
+    }
+
+    pub fn clip(&self, number: usize) -> Option<&Clip> {
+        self.clips.iter().find(|clip| clip.number == number)
+    }
+
+    /// The finished clip's file.
+    pub fn clip_file(&self, number: usize) -> PathBuf {
+        let folder = self.folder();
+        match self.kind {
+            Kind::Recording => folder.join(format!("clip-{number:02}.mp4")),
+            Kind::Single => folder.join(format!("{}.mp4", self.id)),
+        }
+    }
+
+    /// Where a tossed single clip waits, since nothing else could remake it.
+    pub fn tossed_file(&self) -> PathBuf {
+        self.folder()
+            .join("tossed")
+            .join(format!("{}.mp4", self.id))
+    }
+
+    fn folder(&self) -> &Path {
+        self.video.parent().unwrap_or(Path::new(""))
+    }
+
+    /// Queues an export for every clip whose newest version does not have one yet.
     pub fn queue_clips(&self, log: &EventLog) -> Result<usize> {
-        let folder = self.video.parent().unwrap_or(Path::new(""));
-        for (index, clip) in self.clips.iter().enumerate() {
-            let number = index + 1;
-            let output = folder.join(format!("clip-{number:02}.mp4"));
+        let wanted = self.clips.iter().filter(|clip| !clip.tossed);
+        let mut count = 0;
+        for clip in wanted {
+            let mut id = format!("job:clip:{}:{}", self.id, clip.number);
+            if clip.revision > 0 {
+                id += &format!(":v{}", clip.revision);
+            }
             jobs::request(
                 log,
-                &format!("job:clip:{}:{number}", self.id),
+                &id,
                 CLIP_JOB,
                 &json!({
-                    "number": number,
+                    "recording": self.id,
+                    "revision": clip.revision,
+                    "number": clip.number,
                     "source": self.video.to_string_lossy(),
-                    "output": output.to_string_lossy(),
-                    "start_ms": clip.start_ms,
-                    "end_ms": clip.end_ms,
+                    "output": self.clip_file(clip.number).to_string_lossy(),
+                    "start_ms": clip.span.start_ms,
+                    "end_ms": clip.span.end_ms,
+                    "single": self.kind == Kind::Single,
                 }),
             )?;
+            count += 1;
         }
-        Ok(self.clips.len())
+        Ok(count)
     }
 
     /// Every recording in the log, oldest first.
@@ -110,19 +206,16 @@ impl Session {
             .collect()
     }
 
+    pub fn load(log: &EventLog, id: &str) -> Result<Option<Self>> {
+        let events = log.stream(&stream(id))?;
+        Ok((!events.is_empty()).then(|| Self::replay(&events)))
+    }
+
     fn replay(events: &[Event]) -> Self {
-        let first = &events[0].payload;
-        let mut session = Self {
-            id: first["id"].as_str().unwrap_or_default().into(),
-            video: first["video"].as_str().unwrap_or_default().into(),
-            clips: Vec::new(),
-            open_clip: None,
-            finished: false,
-            version: 0,
-        };
+        let mut session = Self::blank(&events[0].payload);
         for event in events {
-            session.apply(&event.kind, &event.payload);
             session.version = event.version;
+            session.apply(&event.kind, &event.payload);
         }
         session
     }
@@ -134,29 +227,74 @@ impl Session {
     }
 
     fn apply(&mut self, kind: &str, payload: &Value) {
-        let time = |key: &str| payload[key].as_i64().unwrap_or(0);
+        let version = self.version;
+        let number = |key: &str| payload[key].as_i64().unwrap_or(0);
         match kind {
-            "clip.started" => self.open_clip = Some(time("at_ms")),
-            "clip.stopped" => self.close_clip(time("at_ms")),
-            "recording.stopped" | "recording.recovered" => {
-                let duration = time("duration_ms");
-                self.close_clip(duration);
-                self.finished = true;
-                // A crash can lose the last moments of video, so keep clips inside it.
-                for clip in &mut self.clips {
-                    clip.end_ms = clip.end_ms.min(duration);
+            "clip.started" => self.open_clip = Some(number("at_ms")),
+            "clip.stopped" => self.close_clip(number("at_ms")),
+            "recording.stopped" | "recording.recovered" => self.finish(number("duration_ms")),
+            "clip.trimmed" | "clip.tossed" | "clip.restored" => {
+                let wanted = number("clip") as usize;
+                let Some(clip) = self.clips.iter_mut().find(|clip| clip.number == wanted) else {
+                    return;
+                };
+                clip.revision = version;
+                if kind == "clip.trimmed" {
+                    clip.span = Span {
+                        start_ms: number("start_ms"),
+                        end_ms: number("end_ms"),
+                    };
+                } else {
+                    clip.tossed = kind == "clip.tossed";
                 }
-                self.clips.retain(|clip| clip.start_ms < clip.end_ms);
             }
             _ => {}
         }
     }
 
+    fn finish(&mut self, duration_ms: i64) {
+        if self.kind == Kind::Single {
+            self.open_clip = Some(0);
+        }
+        self.close_clip(duration_ms);
+        self.duration_ms = duration_ms;
+        self.finished = true;
+        // A crash can lose the last moments of video, so keep clips inside it.
+        for clip in &mut self.clips {
+            clip.original.end_ms = clip.original.end_ms.min(duration_ms);
+            clip.span = clip.original;
+        }
+        self.clips
+            .retain(|clip| clip.span.start_ms < clip.span.end_ms);
+    }
+
     fn close_clip(&mut self, end_ms: i64) {
         if let Some(start_ms) = self.open_clip.take() {
-            self.clips.push(Clip { start_ms, end_ms });
+            let span = Span { start_ms, end_ms };
+            self.clips.push(Clip {
+                number: self.clips.len() + 1,
+                original: span,
+                span,
+                tossed: false,
+                revision: 0,
+            });
         }
     }
+}
+
+/// Whether an export job is for the newest version of its clip. An older one could
+/// otherwise finish late and overwrite a newer one.
+pub fn is_newest(log: &EventLog, job: &Value) -> Result<bool> {
+    // Jobs from before clips could be changed do not say.
+    let Some(id) = job["recording"].as_str() else {
+        return Ok(true);
+    };
+    let session = Session::load(log, id)?;
+    let clip = session.as_ref().and_then(|session| {
+        let number = job["number"].as_u64()?;
+        session.clip(number as usize)
+    });
+    Ok(clip.is_some_and(|clip| !clip.tossed && Some(clip.revision) == job["revision"].as_i64()))
 }
 
 /// Notes a saved screenshot, and where in which recording it was taken.
@@ -180,48 +318,131 @@ pub fn log_screenshot(log: &EventLog, path: &Path, during: Option<(&str, i64)>) 
 mod tests {
     use super::*;
 
-    fn clip(start_ms: i64, end_ms: i64) -> Clip {
-        Clip { start_ms, end_ms }
+    fn span(start_ms: i64, end_ms: i64) -> Span {
+        Span { start_ms, end_ms }
+    }
+
+    fn spans(session: &Session) -> Vec<Span> {
+        session.clips.iter().map(|clip| clip.span).collect()
+    }
+
+    fn start(log: &EventLog, kind: Kind) -> Session {
+        Session::start(log, "s", kind, Path::new("/v/s/recording.mkv"), 30.0).unwrap()
+    }
+
+    /// A finished 8 second recording with one clip from 1 to 3 seconds.
+    fn with_one_clip(log: &EventLog) -> Session {
+        let mut session = start(log, Kind::Recording);
+        session.toggle_clip(log, 1000).unwrap();
+        session.toggle_clip(log, 3000).unwrap();
+        session.stop(log, 8000).unwrap();
+        session
+    }
+
+    fn jobs(log: &EventLog) -> Vec<Value> {
+        let events = log.of_type("job.requested").unwrap();
+        events
+            .into_iter()
+            .map(|e| e.payload["payload"].clone())
+            .collect()
     }
 
     #[test]
     fn many_clips_in_one_recording() {
         let log = EventLog::in_memory().unwrap();
-        let mut session = Session::start(&log, "s", Path::new("/v/s/recording.mkv")).unwrap();
+        let mut session = start(&log, Kind::Recording);
         assert_eq!(session.toggle_clip(&log, 1000).unwrap(), (1, true));
         assert_eq!(session.toggle_clip(&log, 3000).unwrap(), (1, false));
         assert_eq!(session.toggle_clip(&log, 5000).unwrap(), (2, true));
         session.stop(&log, 8000).unwrap();
 
         // The second clip was still open, so it ends with the recording.
-        assert_eq!(session.clips, [clip(1000, 3000), clip(5000, 8000)]);
+        assert_eq!(spans(&session), [span(1000, 3000), span(5000, 8000)]);
         // Replaying the log gives the same answer.
+        assert_eq!(Session::all(&log).unwrap(), [session]);
+    }
+
+    #[test]
+    fn a_single_clip_is_the_whole_file() {
+        let log = EventLog::in_memory().unwrap();
+        let mut session = start(&log, Kind::Single);
+        session.stop(&log, 2500).unwrap();
+        assert_eq!(spans(&session), [span(0, 2500)]);
+        assert_eq!(session.clip_file(1), Path::new("/v/s/s.mp4"));
         assert_eq!(Session::all(&log).unwrap(), [session]);
     }
 
     #[test]
     fn queueing_twice_makes_each_job_once() {
         let log = EventLog::in_memory().unwrap();
-        let mut session = Session::start(&log, "s", Path::new("/v/s/recording.mkv")).unwrap();
-        session.toggle_clip(&log, 0).unwrap();
-        session.stop(&log, 500).unwrap();
+        let session = with_one_clip(&log);
         session.queue_clips(&log).unwrap();
         session.queue_clips(&log).unwrap();
-        let jobs = log.of_type("job.requested").unwrap();
+        let jobs = jobs(&log);
         assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].payload["payload"]["output"], "/v/s/clip-01.mp4");
+        assert_eq!(jobs[0]["output"], "/v/s/clip-01.mp4");
+    }
+
+    #[test]
+    fn a_trim_overwrites_the_file_but_keeps_the_original_marks() {
+        let log = EventLog::in_memory().unwrap();
+        let mut session = with_one_clip(&log);
+        session.queue_clips(&log).unwrap();
+        session.trim(&log, 1, span(200, 4000)).unwrap();
+        session.queue_clips(&log).unwrap();
+
+        let made = jobs(&log);
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[1]["output"], made[0]["output"]);
+        assert_eq!(
+            (&made[1]["start_ms"], &made[1]["end_ms"]),
+            (&json!(200), &json!(4000))
+        );
+        assert!(!is_newest(&log, &made[0]).unwrap());
+        assert!(is_newest(&log, &made[1]).unwrap());
+
+        let clip = Session::load(&log, "s").unwrap().unwrap().clips.remove(0);
+        assert_eq!(
+            (clip.original, clip.span),
+            (span(1000, 3000), span(200, 4000))
+        );
+    }
+
+    #[test]
+    fn a_tossed_clip_can_come_back() {
+        let log = EventLog::in_memory().unwrap();
+        let mut session = with_one_clip(&log);
+        session.queue_clips(&log).unwrap();
+        session.set_tossed(&log, 1, true).unwrap();
+        assert!(!is_newest(&log, &jobs(&log)[0]).unwrap());
+        assert_eq!(session.queue_clips(&log).unwrap(), 0);
+
+        session.set_tossed(&log, 1, false).unwrap();
+        assert_eq!(session.queue_clips(&log).unwrap(), 1);
+        assert!(is_newest(&log, &jobs(&log)[1]).unwrap());
     }
 
     #[test]
     fn recovery_drops_marks_past_the_end_of_the_video() {
         let log = EventLog::in_memory().unwrap();
-        let mut session = Session::start(&log, "s", Path::new("r.mkv")).unwrap();
+        let mut session = start(&log, Kind::Recording);
         for at in [1000, 4000, 6000, 7000] {
             session.toggle_clip(&log, at).unwrap();
         }
         let mut found = Session::all(&log).unwrap().remove(0);
         assert!(!found.finished);
         found.recover(&log, 3500).unwrap();
-        assert_eq!(found.clips, [clip(1000, 3500)]);
+        assert_eq!(spans(&found), [span(1000, 3500)]);
+    }
+
+    #[test]
+    fn older_recordings_still_load() {
+        let log = EventLog::in_memory().unwrap();
+        let old = json!({ "id": "old", "video": "/v/old/recording.mkv" });
+        log.append("recording:old", 0, "recording.started", &old)
+            .unwrap();
+        let session = Session::load(&log, "old").unwrap().unwrap();
+        assert_eq!((session.kind, session.fps), (Kind::Recording, 30.0));
+        assert!(is_newest(&log, &json!({ "number": 1 })).unwrap());
     }
 }
