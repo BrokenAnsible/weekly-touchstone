@@ -1,4 +1,8 @@
-//! Saves what the capture library reads.
+//! Saves what the capture library reads, as screenshots and video.
+
+mod video;
+
+pub use video::Recording;
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};

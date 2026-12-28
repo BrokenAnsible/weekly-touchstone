@@ -87,6 +87,14 @@ impl VideoSource {
         }
     }
 
+    /// Frames per second the device agreed to.
+    pub fn fps(&self) -> f64 {
+        #[cfg(target_os = "linux")]
+        return self.inner.fps();
+        #[cfg(not(target_os = "linux"))]
+        unreachable!("`open` always fails here")
+    }
+
     /// Waits for the next undamaged frame.
     pub fn next_frame(&mut self) -> io::Result<Frame> {
         #[cfg(target_os = "linux")]

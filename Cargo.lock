@@ -1580,6 +1580,7 @@ version = "0.1.0"
 dependencies = [
  "touchstone-capture",
  "touchstone-core",
+ "touchstone-library",
  "touchstone-log",
  "touchstone-record",
 ]
@@ -1598,13 +1599,34 @@ name = "touchstone-core"
 version = "0.1.0"
 
 [[package]]
+name = "touchstone-edit"
+version = "0.1.0"
+dependencies = [
+ "touchstone-media",
+]
+
+[[package]]
+name = "touchstone-library"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "serde_json",
+ "touchstone-log",
+]
+
+[[package]]
 name = "touchstone-log"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "rusqlite",
  "serde_json",
  "touchstone-core",
 ]
+
+[[package]]
+name = "touchstone-media"
+version = "0.1.0"
 
 [[package]]
 name = "touchstone-record"
@@ -1614,14 +1636,21 @@ dependencies = [
  "image",
  "jiff",
  "touchstone-capture",
+ "touchstone-media",
 ]
 
 [[package]]
 name = "touchstone-studio"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "rune",
+ "serde_json",
  "touchstone-capture",
+ "touchstone-edit",
+ "touchstone-library",
+ "touchstone-log",
+ "touchstone-media",
  "touchstone-record",
 ]
 

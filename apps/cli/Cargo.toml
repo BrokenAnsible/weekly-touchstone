@@ -6,5 +6,6 @@ edition = "2024"
 [dependencies]
 touchstone-capture = { version = "0.1.0", path = "../../crates/capture" }
 touchstone-core = { version = "0.1.0", path = "../../crates/core" }
+touchstone-library = { version = "0.1.0", path = "../../crates/library" }
 touchstone-log = { version = "0.1.0", path = "../../crates/log" }
 touchstone-record = { version = "0.1.0", path = "../../crates/record" }

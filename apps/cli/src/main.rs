@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use touchstone_capture::{DeviceScan, VideoMode, capture_frame, scan_video_devices};
+use touchstone_library::default_log_path;
+use touchstone_log::EventLog;
 use touchstone_record::{default_screenshot_dir, save_screenshot};
 
 const USAGE: &str = "\
@@ -12,6 +14,7 @@ Usage: touchstone <command>
 
 Commands:
   devices               List video devices and the formats they support
+  log                   Show the newest events, such as recordings and clips
   screenshot [DEVICE]   Save one frame as a PNG (uses the first device if none is given)";
 
 fn main() -> ExitCode {
@@ -20,6 +23,7 @@ fn main() -> ExitCode {
 
     match args.as_slice() {
         ["devices"] => devices(),
+        ["log"] => log(),
         ["screenshot"] => screenshot(None),
         ["screenshot", device] if !device.starts_with('-') => screenshot(Some(Path::new(device))),
         [] | ["help" | "-h" | "--help"] => {
@@ -41,6 +45,26 @@ fn devices() -> ExitCode {
         }
         Err(error) => {
             eprintln!("Could not list devices: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn log() -> ExitCode {
+    let Some(path) = default_log_path().filter(|path| path.exists()) else {
+        println!("Nothing has been recorded yet.");
+        return ExitCode::SUCCESS;
+    };
+    match EventLog::open(&path).and_then(|log| log.recent(40)) {
+        Ok(events) => {
+            for event in events {
+                println!("{}  {:<19} {}", event.at, event.kind, event.stream);
+                println!("    {}", event.payload);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Could not read the log: {error}");
             ExitCode::FAILURE
         }
     }

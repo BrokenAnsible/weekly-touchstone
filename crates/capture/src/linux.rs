@@ -117,6 +117,7 @@ fn find_stable_path(dir: &Path, device: &Path) -> Option<PathBuf> {
 pub struct Source {
     stream: Stream<'static>,
     format: Format,
+    fps: f64,
 }
 
 impl Source {
@@ -143,10 +144,21 @@ impl Source {
             let _ = device.set_params(&Parameters::with_fps(fps.round() as u32));
         }
 
+        let agreed = device.params().ok().and_then(|params| fps(params.interval));
+        let fps = agreed.or(mode.max_fps).unwrap_or(30.0);
+
         // The stream keeps the device open by itself.
         let mut stream = Stream::with_buffers(&device, Type::VideoCapture, 4)?;
         stream.set_timeout(FRAME_TIMEOUT);
-        Ok(Self { stream, format })
+        Ok(Self {
+            stream,
+            format,
+            fps,
+        })
+    }
+
+    pub fn fps(&self) -> f64 {
+        self.fps
     }
 
     pub fn next_frame(&mut self) -> io::Result<Frame> {

@@ -8,3 +8,4 @@ dirs = "7.0.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 jiff = "1.1.1"
 touchstone-capture = { version = "0.1.0", path = "../capture" }
+touchstone-media = { version = "0.1.0", path = "../media" }
