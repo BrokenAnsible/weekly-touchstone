@@ -1,98 +1,143 @@
+mod doctor;
+
 use std::env;
 use std::error::Error;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use touchstone_capture::{DeviceScan, VideoMode, capture_frame, scan_video_devices};
+use touchstone_capture::{
+    DeviceScan, VideoMode, capture_frame, find_video_device, scan_video_devices, sound_inputs,
+};
+use touchstone_core::Config;
 use touchstone_library::default_log_path;
 use touchstone_log::EventLog;
-use touchstone_record::{default_screenshot_dir, save_screenshot};
+use touchstone_media::install;
+use touchstone_record::save_screenshot;
 
 const USAGE: &str = "\
 Usage: touchstone <command>
 
-Commands:
-  devices               List video devices and the formats they support
-  log                   Show the newest events, such as recordings and clips
-  screenshot [DEVICE]   Save one frame as a PNG (uses the first device if none is given)";
+Getting ready:
+  setup                 Download FFmpeg, write a config file and run doctor
+  doctor                Check that everything needed is there and working
+  devices               List video devices and sound inputs
+  config                Show where the config file is and whether it is valid
+  config init           Write a config file with every setting explained
+
+Using it:
+  screenshot [DEVICE]   Save one frame as a PNG. DEVICE is part of a name, or a path
+  log                   Show the newest events, such as recordings and clips";
+
+type Outcome = Result<ExitCode, Box<dyn Error>>;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
-    match args.as_slice() {
+    let outcome = match args.as_slice() {
+        ["setup"] => setup(),
+        ["doctor"] => Ok(doctor::run()),
         ["devices"] => devices(),
+        ["config"] => config(),
+        ["config", "init"] => config_init(),
         ["log"] => log(),
         ["screenshot"] => screenshot(None),
-        ["screenshot", device] if !device.starts_with('-') => screenshot(Some(Path::new(device))),
+        ["screenshot", device] if !device.starts_with('-') => screenshot(Some(device)),
         [] | ["help" | "-h" | "--help"] => {
             println!("{USAGE}");
-            ExitCode::SUCCESS
+            Ok(ExitCode::SUCCESS)
         }
         _ => {
             eprintln!("Unknown command: {}\n\n{USAGE}", args.join(" "));
-            ExitCode::from(2)
+            Ok(ExitCode::from(2))
         }
-    }
+    };
+    outcome.unwrap_or_else(|error| {
+        eprintln!("Error: {error}");
+        ExitCode::FAILURE
+    })
 }
 
-fn devices() -> ExitCode {
-    match scan_video_devices() {
-        Ok(scan) => {
-            print_scan(&scan);
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("Could not list devices: {error}");
-            ExitCode::FAILURE
-        }
+fn setup() -> Outcome {
+    let folder = install::folder().ok_or("could not find your data folder")?;
+    if install::is_current(&folder) {
+        println!("FFmpeg {} is already set up.", install::VERSION);
+    } else {
+        println!("Downloading FFmpeg {}...", install::VERSION);
+        install::install(&folder)?;
+        println!("Saved to {}", folder.display());
     }
+
+    let path = Config::path().ok_or("could not find your config folder")?;
+    match Config::create(&path) {
+        Ok(()) => println!("Wrote {}", path.display()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            println!("Keeping your config file, {}", path.display());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    println!();
+    Ok(doctor::run())
 }
 
-fn log() -> ExitCode {
+fn config() -> Outcome {
+    let path = Config::path().ok_or("could not find your config folder")?;
+    if !path.exists() {
+        println!("There is no config file, so everything uses its default.");
+        println!("To write one, run: touchstone config init");
+        return Ok(ExitCode::SUCCESS);
+    }
+    Config::load()?;
+    println!("{} is valid.", path.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn config_init() -> Outcome {
+    let path = Config::path().ok_or("could not find your config folder")?;
+    Config::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    println!("Wrote {}", path.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn devices() -> Outcome {
+    print_scan(&scan_video_devices()?);
+    println!("Sound inputs");
+    let inputs = sound_inputs()?;
+    if inputs.is_empty() {
+        println!("  none found");
+    }
+    for name in inputs {
+        println!("  {name}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn log() -> Outcome {
     let Some(path) = default_log_path().filter(|path| path.exists()) else {
         println!("Nothing has been recorded yet.");
-        return ExitCode::SUCCESS;
+        return Ok(ExitCode::SUCCESS);
     };
-    match EventLog::open(&path).and_then(|log| log.recent(40)) {
-        Ok(events) => {
-            for event in events {
-                println!("{}  {:<19} {}", event.at, event.kind, event.stream);
-                println!("    {}", event.payload);
-            }
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("Could not read the log: {error}");
-            ExitCode::FAILURE
-        }
+    for event in EventLog::open(&path)?.recent(40)? {
+        println!("{}  {:<19} {}", event.at, event.kind, event.stream);
+        println!("    {}", event.payload);
     }
+    Ok(ExitCode::SUCCESS)
 }
 
-fn screenshot(device: Option<&Path>) -> ExitCode {
-    match take_screenshot(device) {
-        Ok(path) => {
-            println!("Saved {}", path.display());
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("Could not take a screenshot: {error}");
-            ExitCode::FAILURE
-        }
-    }
+fn screenshot(device: Option<&str>) -> Outcome {
+    let config = Config::load()?;
+    let path = take_screenshot(device.unwrap_or(&config.video.device), &config)?;
+    println!("Saved {}", path.display());
+    Ok(ExitCode::SUCCESS)
 }
 
-fn take_screenshot(device: Option<&Path>) -> Result<PathBuf, Box<dyn Error>> {
-    let device = match device {
-        Some(path) => path.to_path_buf(),
-        None => {
-            let first = scan_video_devices()?.devices.into_iter().next();
-            first.ok_or("no video device found")?.path
-        }
-    };
-    let dir = default_screenshot_dir().ok_or("could not find your Pictures folder")?;
-
+fn take_screenshot(device: &str, config: &Config) -> Result<PathBuf, Box<dyn Error>> {
+    let device = find_video_device(device)?.path;
+    let dir = config
+        .folders
+        .screenshots()
+        .ok_or("could not find your Pictures folder")?;
     let frame = capture_frame(&device).map_err(|error| match error.kind() {
         io::ErrorKind::ResourceBusy => format!("{} is in use by another app", device.display()),
         _ => format!("{}: {error}", device.display()),
@@ -103,7 +148,7 @@ fn take_screenshot(device: Option<&Path>) -> Result<PathBuf, Box<dyn Error>> {
 
 fn print_scan(scan: &DeviceScan) {
     if scan.devices.is_empty() {
-        println!("No video devices found.");
+        println!("No video devices found.\n");
     }
     for device in &scan.devices {
         println!("{}", device.name);

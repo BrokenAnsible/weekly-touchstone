@@ -1,15 +1,19 @@
-//! Records frames to a video file through FFmpeg.
+//! Records frames and sound to a video file through FFmpeg.
 
 use std::io::{self, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use touchstone_capture::Frame;
+use touchstone_capture::{AudioChunk, Frame};
 use touchstone_media::{Encoder, Running, ffmpeg};
+
+use crate::timeline::Timeline;
 
 /// About a second of video, to ride out short stalls.
 const QUEUE_FRAMES: usize = 60;
@@ -21,13 +25,33 @@ enum Message {
 }
 
 pub struct Recording {
-    sender: SyncSender<Message>,
+    started: Instant,
+    frames: SyncSender<Message>,
+    video: JoinHandle<io::Result<()>>,
+    sound: Option<Sound>,
+}
+
+struct Sound {
+    chunks: Sender<SoundMessage>,
     writer: JoinHandle<io::Result<()>>,
 }
 
+enum SoundMessage {
+    Chunk(AudioChunk),
+    Stop(Instant),
+}
+
 impl Recording {
-    /// Starts recording frames that look like `sample` to an MKV file.
-    pub fn start(path: &Path, sample: &Frame, fps: f64, encoder: &Encoder) -> io::Result<Self> {
+    /// Starts recording frames that look like `sample` to an MKV file, along with sound
+    /// at `sound_rate` samples per second if there is any.
+    pub fn start(
+        path: &Path,
+        started: Instant,
+        sample: &Frame,
+        fps: f64,
+        sound_rate: Option<u32>,
+        encoder: &Encoder,
+    ) -> io::Result<Self> {
         let size = format!("{}x{}", sample.width, sample.height);
         let rate = fps.to_string();
         let (input, range): (Vec<&str>, _) = match sample.code.as_str() {
@@ -62,7 +86,26 @@ impl Recording {
             .stdin(Stdio::piped())
             .args(encoder.device_args())
             .args(input)
-            .args(["-i", "pipe:0"])
+            .args(["-i", "pipe:0"]);
+
+        // FFmpeg has one stdin, which the video uses, so sound goes over a connection
+        // that never leaves this computer.
+        let sound_input = match sound_rate {
+            Some(rate) => {
+                let listener = TcpListener::bind("127.0.0.1:0")?;
+                command
+                    .args(["-probesize", "32"])
+                    .args(["-f", "f32le", "-ar", &rate.to_string()])
+                    .args(["-ch_layout", "stereo"])
+                    .args(["-i", &format!("tcp://{}", listener.local_addr()?)])
+                    // Lossless, and unlike AAC it adds no silence at the start, which
+                    // would put clip marks slightly off.
+                    .args(["-map", "0:v", "-map", "1:a", "-c:a", "flac"]);
+                Some((listener, rate))
+            }
+            None => None,
+        };
+        command
             // A keyframe every second makes the recording quick to jump around in.
             .args(encoder.output_args(&filter, fps.round().max(1.0) as u32))
             .args(["-colorspace", "bt709", "-color_primaries", "bt709"])
@@ -70,36 +113,148 @@ impl Recording {
             .arg(path);
         let mut running = Running::start(&mut command)?;
         let stdin = running.child.stdin.take().expect("stdin was piped");
+        let ended = Arc::new(AtomicBool::new(false));
 
-        let (sender, receiver) = mpsc::sync_channel(QUEUE_FRAMES);
-        let writer = thread::spawn(move || {
-            let written = write_frames(stdin, &receiver, fps);
-            // FFmpeg's own message says more than "broken pipe".
-            running.wait().and(written)
+        let sound = sound_input.map(|(listener, rate)| {
+            let (chunks, receiver) = mpsc::channel();
+            let ended = ended.clone();
+            let writer = thread::spawn(move || {
+                let connection = accept(&listener, &ended)?;
+                write_sound(connection, &receiver, started, rate)
+            });
+            Sound { chunks, writer }
         });
-        Ok(Self { sender, writer })
+        let (frames, receiver) = mpsc::sync_channel(QUEUE_FRAMES);
+        let video = thread::spawn(move || {
+            let written = write_frames(stdin, &receiver, fps);
+            let finished = running.wait();
+            ended.store(true, Ordering::Relaxed);
+            // FFmpeg's own message says more than "broken pipe".
+            finished.and(written)
+        });
+        Ok(Self {
+            started,
+            frames,
+            video,
+            sound,
+        })
     }
 
-    /// Adds a frame captured `at` this long after the start. Never waits: if the
-    /// encoder is far behind, the frame is skipped and the one before it shown longer.
-    pub fn push(&self, frame: Arc<Frame>, at: Duration) {
-        let _ = self.sender.try_send(Message::Frame(frame, at));
+    pub fn started(&self) -> Instant {
+        self.started
+    }
+
+    /// Adds a frame. Never waits: if the encoder is far behind, the frame is skipped
+    /// and the one before it shown longer.
+    pub fn push(&self, frame: Arc<Frame>, captured: Instant) {
+        let _ = self
+            .frames
+            .try_send(Message::Frame(frame, self.since_start(captured)));
+    }
+
+    /// Adds sound. Ignored if the recording has none.
+    pub fn push_sound(&self, chunk: AudioChunk) {
+        if let Some(sound) = &self.sound {
+            let _ = sound.chunks.send(SoundMessage::Chunk(chunk));
+        }
     }
 
     /// Whether FFmpeg has given up, for example because the disk is full.
     /// `stop` then says why.
     pub fn is_broken(&self) -> bool {
-        self.writer.is_finished()
+        self.video.is_finished()
     }
 
-    /// Finishes the file, making the video last exactly until `at`.
-    pub fn stop(self, at: Duration) -> io::Result<()> {
+    /// Finishes the file, making it last exactly until `at`.
+    pub fn stop(self, at: Instant) -> io::Result<()> {
+        let length = self.since_start(at);
+        // The sound has to end first, because FFmpeg waits for both.
+        let sound = self.sound.map(|sound| {
+            let _ = sound.chunks.send(SoundMessage::Stop(at));
+            sound.writer
+        });
         // If this fails the writer has already ended, and says why below.
-        let _ = self.sender.send(Message::Stop(at));
-        drop(self.sender);
-        self.writer
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("the recorder crashed")))
+        let _ = self.frames.send(Message::Stop(length));
+        drop(self.frames);
+        let video = join(self.video);
+        // A video problem explains a sound problem, so it goes first.
+        video.and(sound.map_or(Ok(()), join))
+    }
+
+    fn since_start(&self, at: Instant) -> Duration {
+        at.saturating_duration_since(self.started)
+    }
+}
+
+fn join(thread: JoinHandle<io::Result<()>>) -> io::Result<()> {
+    thread
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("the recorder crashed")))
+}
+
+/// Waits for FFmpeg to connect, unless it ends first.
+fn accept(listener: &TcpListener, ended: &AtomicBool) -> io::Result<TcpStream> {
+    listener.set_nonblocking(true)?;
+    while !ended.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((connection, _)) => {
+                connection.set_nonblocking(false)?;
+                return Ok(connection);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("FFmpeg ended before taking any sound"))
+}
+
+fn write_sound(
+    mut out: impl Write,
+    chunks: &Receiver<SoundMessage>,
+    started: Instant,
+    rate: u32,
+) -> io::Result<()> {
+    let mut timeline = Timeline::new(rate);
+    let mut samples = Vec::new();
+    loop {
+        samples.clear();
+        let message = chunks.recv_timeout(Duration::from_millis(200));
+        let done = match message {
+            Ok(SoundMessage::Chunk(chunk)) => {
+                timeline.place(
+                    seconds(started, chunk.captured),
+                    &chunk.samples,
+                    &mut samples,
+                );
+                false
+            }
+            // FFmpeg holds the video back until it has matching sound. If the input was
+            // unplugged, silence keeps things moving. Stay behind, in case it is only late.
+            Err(RecvTimeoutError::Timeout) => {
+                timeline.pad_to(seconds(started, Instant::now()) - 1.0, &mut samples);
+                false
+            }
+            Ok(SoundMessage::Stop(at)) => {
+                timeline.pad_to(seconds(started, at), &mut samples);
+                true
+            }
+            Err(RecvTimeoutError::Disconnected) => true,
+        };
+        let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        out.write_all(&bytes)?;
+        if done {
+            return out.flush();
+        }
+    }
+}
+
+/// Seconds from `start` to `at`, negative if `at` came first.
+fn seconds(start: Instant, at: Instant) -> f64 {
+    match at.checked_duration_since(start) {
+        Some(after) => after.as_secs_f64(),
+        None => -start.duration_since(at).as_secs_f64(),
     }
 }
 
@@ -183,25 +338,75 @@ mod tests {
         assert_eq!(out, [1, 2, 4, 4, 4, 5, 5]);
     }
 
-    #[test]
-    fn the_video_lasts_as_long_as_the_recording() {
-        let path = std::env::temp_dir().join(format!("touchstone-rec-{}.mkv", std::process::id()));
-        let picture = |value| {
+    /// Records two seconds: a flash and a beep, both at one second.
+    fn record_flash_and_beep(name: &str, with_sound: bool) -> std::path::PathBuf {
+        let name = format!("touchstone-{name}-{}.mkv", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let picture = |luma| {
             Arc::new(Frame {
                 width: 320,
                 height: 180,
                 stride: 640,
                 code: "YUYV".into(),
-                data: vec![value; 640 * 180],
+                data: [luma, 128].repeat(320 * 180),
             })
         };
-        let recording = Recording::start(&path, &picture(0), 30.0, &Encoder::X264).unwrap();
-        for n in 0..20 {
-            recording.push(picture(n), Duration::from_millis(u64::from(n) * 47));
+        let started = Instant::now();
+        let ms = |ms| started + Duration::from_millis(ms);
+        let rate = with_sound.then_some(48_000);
+        let recording =
+            Recording::start(&path, started, &picture(16), 30.0, rate, &Encoder::X264).unwrap();
+        // An uneven camera: a frame every 47 ms.
+        for at in (0..2000).step_by(47) {
+            let luma = if (1000..1200).contains(&at) { 235 } else { 16 };
+            recording.push(picture(luma), ms(at));
         }
-        recording.stop(Duration::from_secs(2)).unwrap();
+        // Sound in 10 ms pieces.
+        for at in (0..2000).step_by(10) {
+            let on = (1000..1200).contains(&at);
+            let samples = (0..480)
+                .flat_map(|n| [if on && n / 24 % 2 == 0 { 0.8 } else { 0.0 }; 2])
+                .collect();
+            recording.push_sound(AudioChunk {
+                captured: ms(at),
+                samples,
+            });
+        }
+        recording.stop(ms(2000)).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_video_lasts_as_long_as_the_recording() {
+        let path = record_flash_and_beep("silent", false);
         let length = video_duration_ms(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!((length - 2000).abs() <= 34, "got {length} ms");
+    }
+
+    #[test]
+    fn sound_lands_with_the_picture() {
+        let path = record_flash_and_beep("sound", true);
+        let length = video_duration_ms(&path).unwrap();
+        let output = std::process::Command::new(touchstone_media::tool("ffmpeg"))
+            .args(["-v", "error", "-i"])
+            .arg(&path)
+            .args(["-f", "f32le", "-ac", "1", "-ar", "48000", "-"])
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!((length - 2000).abs() <= 34, "got {length} ms");
+
+        let sound: Vec<f32> = output
+            .stdout
+            .as_chunks()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect();
+        let beep = sound.iter().position(|s| s.abs() > 0.3).unwrap() / 48;
+        assert!((980..=1020).contains(&beep), "beep at {beep} ms");
+        let length = sound.len() / 48;
+        assert!((1980..=2060).contains(&length), "sound lasts {length} ms");
     }
 }

@@ -1,5 +1,6 @@
 //! Saves what the capture library reads, as screenshots and video.
 
+mod timeline;
 mod video;
 
 pub use video::Recording;
@@ -12,13 +13,6 @@ use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
 use jiff::ZonedDateTime;
 use touchstone_capture::RgbImage;
-
-/// Where screenshots go until the config file can change it.
-pub fn default_screenshot_dir() -> Option<PathBuf> {
-    dirs::picture_dir()
-        .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
-        .map(|pictures| pictures.join("weekly-touchstone"))
-}
 
 /// Saves `image` as a PNG in `dir`, named after the current local time.
 pub fn save_screenshot(image: &RgbImage, dir: &Path) -> io::Result<PathBuf> {

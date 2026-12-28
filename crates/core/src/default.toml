@@ -1,0 +1,30 @@
+# Weekly Touchstone settings.
+#
+# Every line here is optional. Delete one to go back to the default.
+# Restart the app after making changes.
+
+[video]
+# Part of the device's name, or its path. Empty means the first one found.
+# Run `touchstone devices` to see what is connected.
+device = ""
+
+[audio]
+# Part of the sound input's name. Empty means the system's default input.
+device = ""
+
+[folders]
+# Empty means a `weekly-touchstone` folder inside your Videos or Pictures folder.
+# A path can start with ~ for your home folder.
+recordings = ""
+screenshots = ""
+
+[recording]
+# "auto" picks the best one that works. Or choose "nvenc", "vaapi" or "x264".
+encoder = "auto"
+
+[keys]
+# A single key such as "r", or a combination such as "ctrl+shift+r".
+record = "r"
+clip = "c"
+screenshot = "s"
+listen = "m"

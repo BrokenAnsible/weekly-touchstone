@@ -1,0 +1,147 @@
+//! Reads sound on its own thread: to the recording, the meter and the speakers.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use touchstone_capture::{AudioSource, Monitor};
+
+use crate::news::News;
+use crate::recorder::Tape;
+
+const RETRY_EVERY: Duration = Duration::from_secs(3);
+/// A working input sends something, even in a silent room. After this long with nothing,
+/// it is gone, though not every system says so.
+const GONE_AFTER: Duration = Duration::from_secs(3);
+/// The quietest level the meter shows.
+const FLOOR_DB: f32 = -60.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Input {
+    pub name: String,
+    pub rate: u32,
+}
+
+/// The sound input's state. Clones share it.
+#[derive(Clone, Default)]
+pub struct Sound {
+    input: Arc<Mutex<Option<Input>>>,
+    /// Loudness from 0 to 1, stored as the bits of an `f32`.
+    level: Arc<AtomicU32>,
+    listening: Arc<AtomicBool>,
+}
+
+impl Sound {
+    /// The open input, if there is one.
+    pub fn input(&self) -> Option<Input> {
+        self.input.lock().unwrap().clone()
+    }
+
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    pub fn is_listening(&self) -> bool {
+        self.listening.load(Ordering::Relaxed)
+    }
+
+    /// Turns the speakers on or off, and returns whether they are now on.
+    pub fn toggle_listening(&self) -> bool {
+        !self.listening.fetch_xor(true, Ordering::Relaxed)
+    }
+
+    fn set_level(&self, level: f32) {
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Keeps the input whose name contains `wanted` open, coming back to it if it is unplugged.
+    pub fn start(&self, wanted: String, tape: Tape, news: News) {
+        let sound = self.clone();
+        thread::spawn(move || {
+            let mut last_error = String::new();
+            loop {
+                let error = sound.run(&wanted, &tape, &news).unwrap_err().to_string();
+                *sound.input.lock().unwrap() = None;
+                sound.set_level(0.0);
+                // Say it once, not every few seconds.
+                if error != last_error {
+                    news.say(format!("No sound: {error}"));
+                    last_error = error;
+                }
+                news.wake();
+                thread::sleep(RETRY_EVERY);
+            }
+        });
+    }
+
+    /// Only returns when the input fails.
+    fn run(&self, wanted: &str, tape: &Tape, news: &News) -> io::Result<std::convert::Infallible> {
+        let source = AudioSource::open(wanted)?;
+        *self.input.lock().unwrap() = Some(Input {
+            name: source.name.clone(),
+            rate: source.rate,
+        });
+        let mut monitor = None;
+        let mut level: f32 = 0.0;
+        let mut last_heard = Instant::now();
+        loop {
+            let chunk = source.next_chunk(Duration::from_millis(200))?;
+
+            if !self.is_listening() {
+                monitor = None;
+            } else if monitor.is_none() {
+                match Monitor::open(source.rate) {
+                    Ok(opened) => monitor = Some(opened),
+                    Err(error) => {
+                        self.listening.store(false, Ordering::Relaxed);
+                        news.say(format!("Cannot listen: {error}"));
+                    }
+                }
+            }
+
+            let Some(chunk) = chunk else {
+                self.set_level(0.0);
+                if last_heard.elapsed() > GONE_AFTER {
+                    return Err(io::Error::other("the sound input stopped"));
+                }
+                continue;
+            };
+            last_heard = Instant::now();
+            if let Some(monitor) = &monitor {
+                monitor.play(&chunk.samples);
+            }
+            // Jump up at once and fall slowly, so short sounds can be seen.
+            level = loudness(&chunk.samples).max(level - 0.02);
+            self.set_level(level);
+            tape.push_sound(chunk, source.rate);
+        }
+    }
+}
+
+/// The loudest sample on a scale where equal steps sound equal: 0 is silent, 1 is as
+/// loud as it can go.
+fn loudness(samples: &[f32]) -> f32 {
+    let peak = samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+    (1.0 - 20.0 * peak.log10() / FLOOR_DB).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loudness_runs_from_silent_to_full() {
+        assert_eq!(loudness(&[0.0, 0.0]), 0.0);
+        assert_eq!(loudness(&[0.1, -1.0]), 1.0);
+        assert!((loudness(&[0.0316]) - 0.5).abs() < 0.01); // -30 dB
+    }
+
+    #[test]
+    fn listening_toggles() {
+        let sound = Sound::default();
+        assert!(sound.toggle_listening());
+        assert!(!sound.toggle_listening());
+    }
+}

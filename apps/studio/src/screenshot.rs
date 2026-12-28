@@ -6,26 +6,24 @@ use std::thread;
 use std::time::Instant;
 
 use touchstone_capture::Frame;
-use touchstone_record::{default_screenshot_dir, save_screenshot};
+use touchstone_record::save_screenshot;
 
 use crate::feed::Feed;
 use crate::news::News;
 use crate::recorder::{Command, Recorder};
 
 /// Grabs the frame on screen right now, then saves it in the background.
-pub fn take(feed: &Feed, recorder: &Recorder, news: &News) {
+pub fn take(folder: Option<PathBuf>, feed: &Feed, recorder: &Recorder, news: &News) {
     let at = Instant::now();
     let frame = feed.latest_frame();
     let (recorder, news) = (recorder.clone(), news.clone());
-    thread::spawn(
-        move || match save(frame.as_deref(), default_screenshot_dir().as_deref()) {
-            Ok(path) => {
-                news.say(format!("Saved {}", path.display()));
-                recorder.send(Command::ScreenshotSaved(path, at));
-            }
-            Err(error) => news.say(format!("Screenshot failed: {error}")),
-        },
-    );
+    thread::spawn(move || match save(frame.as_deref(), folder.as_deref()) {
+        Ok(path) => {
+            news.say(format!("Saved {}", path.display()));
+            recorder.send(Command::ScreenshotSaved(path, at));
+        }
+        Err(error) => news.say(format!("Screenshot failed: {error}")),
+    });
 }
 
 fn save(frame: Option<&Frame>, dir: Option<&Path>) -> Result<PathBuf, Box<dyn Error>> {

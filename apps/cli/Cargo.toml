@@ -8,4 +8,5 @@ touchstone-capture = { version = "0.1.0", path = "../../crates/capture" }
 touchstone-core = { version = "0.1.0", path = "../../crates/core" }
 touchstone-library = { version = "0.1.0", path = "../../crates/library" }
 touchstone-log = { version = "0.1.0", path = "../../crates/log" }
+touchstone-media = { version = "0.1.0", path = "../../crates/media" }
 touchstone-record = { version = "0.1.0", path = "../../crates/record" }

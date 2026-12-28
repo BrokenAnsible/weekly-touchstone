@@ -35,6 +35,10 @@ impl ClipExport {
             .arg("-i")
             .arg(&self.source)
             .args(["-t", &seconds(self.end_ms - self.start_ms)])
+            // The question mark allows for recordings without sound.
+            .args([
+                "-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k",
+            ])
             .args(encoder.output_args("null", 60))
             .args(["-movflags", "+faststart"])
             .arg(&partial);
@@ -82,6 +86,7 @@ mod tests {
             "-i",
             "testsrc2=size=320x180:rate=30:duration=4",
         ])
+        .args(["-f", "lavfi", "-i", "sine=duration=4", "-c:a", "flac"])
         .args(Encoder::X264.output_args("null", 30))
         .arg(&source);
         Running::start(&mut make).unwrap().wait().unwrap();
@@ -94,10 +99,21 @@ mod tests {
         };
         export.run(&Encoder::X264, || Ok(())).unwrap();
         let length = video_duration_ms(&export.output).unwrap();
+        let probe = std::process::Command::new(touchstone_media::tool("ffprobe"))
+            .args(["-v", "error", "-select_streams", "a"])
+            .args(["-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+            .arg(&export.output)
+            .output()
+            .unwrap();
         let files = fs::read_dir(&dir).unwrap().count();
         fs::remove_dir_all(&dir).unwrap();
 
         assert!((length - 1500).abs() <= 34, "got {length} ms");
+        assert_eq!(
+            probe.stdout.trim_ascii(),
+            b"aac",
+            "the clip should have sound"
+        );
         assert_eq!(files, 2, "the partial file should be gone");
     }
 }

@@ -9,8 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::ZonedDateTime;
-use touchstone_capture::Frame;
-use touchstone_library::{Session, default_log_path, default_video_dir, log_screenshot};
+use touchstone_capture::{AudioChunk, Frame};
+use touchstone_core::{Config, EncoderChoice};
+use touchstone_library::{Session, default_log_path, log_screenshot};
 use touchstone_log::EventLog;
 use touchstone_media::{Encoder, video_duration_ms};
 use touchstone_record::Recording;
@@ -18,6 +19,7 @@ use touchstone_record::Recording;
 use crate::clips;
 use crate::feed::Feed;
 use crate::news::News;
+use crate::sound::Sound;
 
 /// How often to check that a recording is still healthy.
 const CHECK_EVERY: Duration = Duration::from_millis(500);
@@ -45,15 +47,24 @@ pub struct Tape(Arc<Mutex<Option<Rolling>>>);
 
 struct Rolling {
     recording: Recording,
-    started: Instant,
+    sound_rate: Option<u32>,
 }
 
 impl Tape {
     /// Adds a frame if recording.
-    pub fn push(&self, frame: &Arc<Frame>, at: Instant) {
+    pub fn push(&self, frame: &Arc<Frame>, captured: Instant) {
         if let Some(rolling) = &*self.0.lock().unwrap() {
-            let at = at.saturating_duration_since(rolling.started);
-            rolling.recording.push(frame.clone(), at);
+            rolling.recording.push(frame.clone(), captured);
+        }
+    }
+
+    /// Adds sound if recording. A different input plugged in partway may run at another
+    /// rate, which this recording cannot use.
+    pub fn push_sound(&self, chunk: AudioChunk, rate: u32) {
+        if let Some(rolling) = &*self.0.lock().unwrap()
+            && rolling.sound_rate == Some(rate)
+        {
+            rolling.recording.push_sound(chunk);
         }
     }
 
@@ -96,10 +107,17 @@ impl Recorder {
         *self.progress.lock().unwrap()
     }
 
-    pub fn start(&self, commands: Receiver<Command>, feed: Feed, news: News) {
+    pub fn start(
+        &self,
+        config: Config,
+        commands: Receiver<Command>,
+        feed: Feed,
+        sound: Sound,
+        news: News,
+    ) {
         let progress = self.progress.clone();
         thread::spawn(move || {
-            let mut worker = match Worker::new(feed, news.clone(), progress) {
+            let mut worker = match Worker::new(config, feed, sound, news.clone(), progress) {
                 Ok(worker) => worker,
                 Err(error) => return news.say(format!("Recording is off: {error}")),
             };
@@ -119,9 +137,11 @@ impl Recorder {
 }
 
 struct Worker {
+    config: Config,
     log: EventLog,
     encoder: Encoder,
     feed: Feed,
+    sound: Sound,
     news: News,
     progress: Arc<Mutex<Option<Progress>>>,
     session: Option<Session>,
@@ -134,7 +154,9 @@ type Outcome = Result<(), Box<dyn Error>>;
 
 impl Worker {
     fn new(
+        config: Config,
         feed: Feed,
+        sound: Sound,
         news: News,
         progress: Arc<Mutex<Option<Progress>>>,
     ) -> Result<Self, Box<dyn Error>> {
@@ -146,13 +168,15 @@ impl Worker {
             .map_err(|_| "Weekly Touchstone is already open in another window")?;
 
         let log = EventLog::open(&log_path)?;
-        let encoder = Encoder::detect()?;
+        let encoder = choose_encoder(config.recording.encoder)?;
         recover(&log, &news)?;
         let clip_exports = clips::start(log_path, encoder.clone(), news.clone());
         Ok(Self {
+            config,
             log,
             encoder,
             feed,
+            sound,
             news,
             progress,
             session: None,
@@ -194,18 +218,22 @@ impl Worker {
         let id = ZonedDateTime::now()
             .strftime("%Y-%m-%d_%H-%M-%S-%3f")
             .to_string();
-        let folder = default_video_dir()
+        let folder = self
+            .config
+            .folders
+            .recordings()
             .ok_or("could not find your Videos folder")?
             .join(&id);
         fs::create_dir_all(&folder)?;
         let video = folder.join("recording.mkv");
 
-        let recording = Recording::start(&video, &frame, fps, &self.encoder)?;
-        recording.push(frame, Duration::ZERO);
+        let sound_rate = self.sound.input().map(|input| input.rate);
+        let recording = Recording::start(&video, at, &frame, fps, sound_rate, &self.encoder)?;
+        recording.push(frame, at);
         self.session = Some(Session::start(&self.log, &id, &video)?);
         self.feed.tape.insert(Rolling {
             recording,
-            started: at,
+            sound_rate,
         });
         self.set_progress(Some(Progress {
             started: at,
@@ -241,8 +269,8 @@ impl Worker {
             return Ok(());
         };
         self.set_progress(None);
-        let elapsed = at.saturating_duration_since(rolling.started);
-        let finished = rolling.recording.stop(elapsed);
+        let elapsed = at.saturating_duration_since(rolling.recording.started());
+        let finished = rolling.recording.stop(at);
         match &finished {
             Ok(()) => session.stop(&self.log, elapsed.as_millis() as i64)?,
             // Keep whatever made it to disk.
@@ -266,6 +294,20 @@ impl Worker {
     fn set_progress(&self, progress: Option<Progress>) {
         *self.progress.lock().unwrap() = progress;
     }
+}
+
+fn choose_encoder(choice: EncoderChoice) -> Result<Encoder, Box<dyn Error>> {
+    let wanted = |encoder: &Encoder| match choice {
+        EncoderChoice::Auto => true,
+        EncoderChoice::Nvenc => matches!(encoder, Encoder::Nvenc),
+        EncoderChoice::Vaapi => matches!(encoder, Encoder::Vaapi(_)),
+        EncoderChoice::X264 => matches!(encoder, Encoder::X264),
+    };
+    let choices = Encoder::all().into_iter().filter(wanted).collect();
+    Encoder::first_working(choices).map_err(|error| match choice {
+        EncoderChoice::Auto => error.into(),
+        _ => format!("the encoder in your config does not work: {error}").into(),
+    })
 }
 
 /// Finishes recordings that a crash or a closed window cut short, and makes sure every

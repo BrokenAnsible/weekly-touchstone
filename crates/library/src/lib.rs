@@ -13,13 +13,6 @@ pub fn default_log_path() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("weekly-touchstone").join("events.db"))
 }
 
-/// Where recordings go until the config file can change it.
-pub fn default_video_dir() -> Option<PathBuf> {
-    dirs::video_dir()
-        .or_else(|| dirs::home_dir().map(|home| home.join("Videos")))
-        .map(|videos| videos.join("weekly-touchstone"))
-}
-
 /// A marked stretch of a recording, in milliseconds from its start.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Clip {

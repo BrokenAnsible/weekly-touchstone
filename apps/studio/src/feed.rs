@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rune::{Pixels, Waker};
-use touchstone_capture::{Frame, VideoSource, scan_video_devices};
+use touchstone_capture::{Frame, VideoSource, find_video_device};
 
 use crate::recorder::Tape;
 
@@ -67,11 +67,11 @@ impl Feed {
         *self.status.lock().unwrap() = status;
     }
 
-    /// Starts reading the first device found.
-    pub fn start(&self, waker: Waker) {
+    /// Starts reading the device whose name or path matches `wanted`.
+    pub fn start(&self, wanted: String, waker: Waker) {
         let feed = self.clone();
         thread::spawn(move || {
-            if let Err(error) = feed.run(&waker) {
+            if let Err(error) = feed.run(&wanted, &waker) {
                 feed.set_latest(None);
                 feed.set_status(Status::Failed(error.to_string()));
                 waker();
@@ -79,9 +79,8 @@ impl Feed {
         });
     }
 
-    fn run(&self, waker: &Waker) -> Result<(), Box<dyn Error>> {
-        let scan = scan_video_devices()?;
-        let device = scan.devices.first().ok_or("No video device found")?;
+    fn run(&self, wanted: &str, waker: &Waker) -> Result<(), Box<dyn Error>> {
+        let device = find_video_device(wanted)?;
         let mut source = VideoSource::open(&device.path)?;
 
         *self.fps.lock().unwrap() = Some(source.fps());

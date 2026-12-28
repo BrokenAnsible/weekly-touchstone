@@ -1,4 +1,6 @@
-//! Finding and running FFmpeg.
+//! Finding, installing and running FFmpeg.
+
+pub mod install;
 
 use std::fs;
 use std::io::{self, Read};
@@ -20,10 +22,18 @@ pub enum Encoder {
 impl Encoder {
     /// Finds the first encoder that really works, by trying each one.
     pub fn detect() -> io::Result<Self> {
+        Self::first_working(Self::all())
+    }
+
+    /// Every encoder this computer might have, best first.
+    pub fn all() -> Vec<Self> {
         let mut choices = vec![Self::Nvenc];
         choices.extend(render_devices().into_iter().map(Self::Vaapi));
         choices.push(Self::X264);
+        choices
+    }
 
+    pub fn first_working(choices: Vec<Self>) -> io::Result<Self> {
         let mut last_error = None;
         for encoder in choices {
             match encoder.test() {
@@ -31,10 +41,11 @@ impl Encoder {
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.unwrap_or_else(|| io::Error::other("no H.264 encoder works")))
+        Err(last_error.unwrap_or_else(|| io::Error::other("this computer does not have it")))
     }
 
-    fn test(&self) -> io::Result<()> {
+    /// Encodes a few frames to nowhere.
+    pub fn test(&self) -> io::Result<()> {
         let mut command = ffmpeg();
         command.args(self.device_args());
         command.args(["-f", "lavfi", "-i", "color=size=640x360:rate=30"]);
@@ -104,9 +115,31 @@ fn render_devices() -> Vec<PathBuf> {
     devices
 }
 
+/// Where to find `ffmpeg` or `ffprobe`. Our own copy comes first, so every computer can
+/// run the version we tested, and then whatever the system has.
+pub fn tool(name: &str) -> PathBuf {
+    find_tool(name, &bundled_folders()).unwrap_or_else(|| name.into())
+}
+
+/// An `ffmpeg` folder beside the app, or in the app's data folder.
+fn bundled_folders() -> Vec<PathBuf> {
+    let beside_app = std::env::current_exe()
+        .ok()
+        .and_then(|app| Some(app.parent()?.join("ffmpeg")));
+    beside_app.into_iter().chain(install::folder()).collect()
+}
+
+fn find_tool(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    folders
+        .iter()
+        .map(|folder| folder.join(&file))
+        .find(|path| path.is_file())
+}
+
 /// FFmpeg, set to report only errors and to replace its own output.
 pub fn ffmpeg() -> Command {
-    let mut command = Command::new("ffmpeg");
+    let mut command = Command::new(tool("ffmpeg"));
     command.args(["-hide_banner", "-loglevel", "error", "-nostats", "-y"]);
     command
 }
@@ -124,7 +157,10 @@ impl Running {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => io::Error::new(error.kind(), "FFmpeg is not installed"),
+                io::ErrorKind::NotFound => io::Error::new(
+                    error.kind(),
+                    "FFmpeg is missing. Run `touchstone setup` to get it",
+                ),
                 _ => error,
             })?;
         let mut stderr = child.stderr.take();
@@ -146,7 +182,7 @@ impl Running {
         Ok(self.child.try_wait()?.is_some())
     }
 
-    /// Waits for the end, and turns a failure into FFmpeg's last error message.
+    /// Waits for the end, and turns a failure into FFmpeg's error message.
     pub fn wait(&mut self) -> io::Result<()> {
         let status = self.child.wait()?;
         let errors = self.errors.take().and_then(|thread| thread.join().ok());
@@ -154,14 +190,22 @@ impl Running {
             return Ok(());
         }
         let errors = errors.unwrap_or_default();
-        let last = errors.lines().last().unwrap_or("no error message");
-        Err(io::Error::other(format!("FFmpeg failed: {last}")))
+        // The first line has the cause. Later ones only say what failed because of it.
+        let cause = errors.lines().next().unwrap_or("no error message");
+        Err(io::Error::other(format!("FFmpeg failed: {cause}")))
     }
+}
+
+/// The first line of `ffmpeg -version`.
+pub fn version() -> io::Result<String> {
+    let output = Command::new(tool("ffmpeg")).arg("-version").output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(text.lines().next().unwrap_or_default().to_string())
 }
 
 /// How long a video really is, in milliseconds. Works on files cut off by a crash.
 pub fn video_duration_ms(path: &Path) -> io::Result<i64> {
-    let output = Command::new("ffprobe")
+    let output = Command::new(tool("ffprobe"))
         .args(["-v", "error", "-select_streams", "v:0"])
         .args(["-show_entries", "packet=pts_time,duration_time"])
         .args(["-of", "csv=p=0"])
@@ -189,6 +233,20 @@ mod tests {
         assert_eq!(packet_end("1.500000,0.500000"), Some(2.0));
         assert_eq!(packet_end("1.500000,N/A"), Some(1.5));
         assert_eq!(packet_end("N/A,0.5"), None);
+    }
+
+    #[test]
+    fn our_own_copy_is_found_if_there_is_one() {
+        let dir = std::env::temp_dir().join(format!("touchstone-tool-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&file, "").unwrap();
+        let folders = [dir.join("missing"), dir.clone()];
+        let found = find_tool("ffmpeg", &folders);
+        let missing = find_tool("ffprobe", &folders);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some(file));
+        assert_eq!(missing, None);
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod feed;
 mod news;
 mod recorder;
 mod screenshot;
+mod sound;
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
@@ -13,17 +14,19 @@ use feed::{Feed, Status};
 use news::News;
 use recorder::{Command, Progress, Recorder};
 use rune::tok::{self, type_};
-use rune::{AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, el, text};
-
-// Fixed until the config file can change them.
-const RECORD_KEY: &str = "r";
-const CLIP_KEY: &str = "c";
-const SCREENSHOT_KEY: &str = "s";
+use rune::{AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, el, row, text};
+use sound::Sound;
+use touchstone_core::{Config, Keys};
 
 const MESSAGE_SECONDS: f64 = 5.0;
+const METER_STEPS: f32 = 40.0;
+const METER_WIDTH: f32 = 160.0;
 
 struct Studio {
+    config: Config,
+    keys: Bindings,
     feed: Feed,
+    sound: Sound,
     recorder: Recorder,
     /// Taken by the recorder thread when it starts.
     commands: Option<Receiver<Command>>,
@@ -33,7 +36,37 @@ struct Studio {
     // What the window last showed, so it only rebuilds when something changes.
     status: Status,
     progress: Option<String>,
+    meter: Meter,
     message: Option<Message>,
+}
+
+#[derive(Default, PartialEq)]
+struct Meter {
+    label: String,
+    /// Loudness in whole steps, so tiny changes do not redraw the window.
+    step: u32,
+}
+
+/// What each key does.
+struct Bindings {
+    record: Chord,
+    clip: Chord,
+    screenshot: Chord,
+    listen: Chord,
+}
+
+impl Bindings {
+    fn new(keys: &Keys) -> Result<Self, String> {
+        let chord = |action: &str, key: &str| {
+            Chord::parse(key).map_err(|error| format!("keys: {action} = \"{key}\": {error}"))
+        };
+        Ok(Self {
+            record: chord("record", &keys.record)?,
+            clip: chord("clip", &keys.clip)?,
+            screenshot: chord("screenshot", &keys.screenshot)?,
+            listen: chord("listen", &keys.listen)?,
+        })
+    }
 }
 
 struct Message {
@@ -42,28 +75,54 @@ struct Message {
 }
 
 impl Studio {
+    /// Starts with the user's settings, or the defaults and an explanation if the config
+    /// file has a mistake in it.
     fn new() -> Self {
+        let config = Config::load().map_err(|error| error.to_string());
+        match config.and_then(Self::with) {
+            Ok(studio) => studio,
+            Err(problem) => {
+                eprintln!("{problem}");
+                let studio = Self::with(Config::default()).expect("the default keys are valid");
+                studio.news.say(format!("Using defaults. {problem}"));
+                studio
+            }
+        }
+    }
+
+    fn with(config: Config) -> Result<Self, String> {
         let (sender, inbox) = mpsc::channel();
         let (recorder, commands) = Recorder::new();
-        Self {
+        Ok(Self {
+            keys: Bindings::new(&config.keys)?,
+            config,
             feed: Feed::new(),
+            sound: Sound::default(),
             recorder,
             commands: Some(commands),
             news: News::new(sender),
             inbox,
             status: Status::Starting,
             progress: None,
+            meter: Meter::default(),
             message: None,
-        }
+        })
     }
 }
 
 fn setup(studio: &mut Studio, waker: Waker) {
     studio.news.set_waker(waker.clone());
-    studio.feed.start(waker);
+    let config = studio.config.clone();
+    studio.feed.start(config.video.device.clone(), waker);
     if let Some(commands) = studio.commands.take() {
-        let (feed, news) = (studio.feed.clone(), studio.news.clone());
-        studio.recorder.start(commands, feed, news);
+        let (feed, sound) = (studio.feed.clone(), studio.sound.clone());
+        sound.start(
+            config.audio.device.clone(),
+            feed.tape.clone(),
+            studio.news.clone(),
+        );
+        let news = studio.news.clone();
+        studio.recorder.start(config, commands, feed, sound, news);
     }
 }
 
@@ -80,6 +139,14 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     let progress = progress.map(|p| describe_progress(&p, Instant::now()));
     if progress != studio.progress {
         studio.progress = progress;
+        changed = true;
+    }
+    let meter = Meter {
+        label: describe_sound(&studio.sound),
+        step: (studio.sound.level() * METER_STEPS).round() as u32,
+    };
+    if meter != studio.meter {
+        studio.meter = meter;
         changed = true;
     }
 
@@ -100,17 +167,28 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
 
 /// Returns whether the key was used.
 fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let is = |key| Chord::parse(key).is_ok_and(|chord| chord.matches(event));
-    let action: fn(&Studio) = if is(RECORD_KEY) {
+    let is = |chord: &Chord| chord.matches(event);
+    let action: fn(&Studio) = if is(&studio.keys.record) {
         |studio| {
             studio
                 .recorder
                 .send(Command::ToggleRecording(Instant::now()))
         }
-    } else if is(CLIP_KEY) {
+    } else if is(&studio.keys.clip) {
         |studio| studio.recorder.send(Command::ToggleClip(Instant::now()))
-    } else if is(SCREENSHOT_KEY) {
-        |studio| screenshot::take(&studio.feed, &studio.recorder, &studio.news)
+    } else if is(&studio.keys.screenshot) {
+        |studio| {
+            let folder = studio.config.folders.screenshots();
+            screenshot::take(folder, &studio.feed, &studio.recorder, &studio.news);
+        }
+    } else if is(&studio.keys.listen) {
+        |studio| {
+            let on = studio.sound.toggle_listening();
+            studio.news.say(match on {
+                true => "Listening. Use headphones with a microphone, or it may squeal",
+                false => "Not listening",
+            });
+        }
     } else {
         return false;
     };
@@ -130,8 +208,7 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
     };
     let hint = match &studio.message {
         Some(message) => message.text.clone(),
-        None if recording => "R: stop   C: start or stop a clip   S: screenshot".into(),
-        None => "R: record   S: screenshot".into(),
+        None => describe_keys(&studio.config.keys, recording),
     };
     col()
         .w_full()
@@ -150,8 +227,29 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                 .padding(10.0)
                 .gap(4.0)
                 .child(status)
+                .child(meter(&studio.meter, theme.text_secondary))
                 .child(line(hint, theme.text_secondary)),
         )
+}
+
+fn meter(meter: &Meter, color: Color) -> El {
+    let filled = meter.step as f32 / METER_STEPS * METER_WIDTH;
+    let bar = el()
+        .key("meter")
+        .size(METER_WIDTH, 6.0)
+        .radius(3.0)
+        .fill(color.alpha(0.25))
+        .child(
+            el().absolute(0.0, 0.0)
+                .size(filled, 6.0)
+                .radius(3.0)
+                .fill(Color::srgb_u8(90, 200, 120)),
+        );
+    row()
+        .gap(10.0)
+        .items_center()
+        .child(bar)
+        .child(line(meter.label.clone(), color))
 }
 
 fn line(content: String, color: Color) -> El {
@@ -169,6 +267,28 @@ fn describe(status: &Status) -> String {
             fps,
         } => format!("{device}  |  {width}x{height} {code}  |  {fps:.0} fps"),
         Status::Failed(reason) => format!("Camera stopped: {reason}"),
+    }
+}
+
+fn describe_keys(keys: &Keys, recording: bool) -> String {
+    let key = |key: &str| key.to_uppercase();
+    let mut hints = Vec::new();
+    if recording {
+        hints.push(format!("{}: stop", key(&keys.record)));
+        hints.push(format!("{}: start or stop a clip", key(&keys.clip)));
+    } else {
+        hints.push(format!("{}: record", key(&keys.record)));
+    }
+    hints.push(format!("{}: screenshot", key(&keys.screenshot)));
+    hints.push(format!("{}: listen", key(&keys.listen)));
+    hints.join("   ")
+}
+
+fn describe_sound(sound: &Sound) -> String {
+    match sound.input() {
+        None => "No sound input".into(),
+        Some(input) if sound.is_listening() => format!("{} (listening)", input.name),
+        Some(input) => input.name,
     }
 }
 
@@ -195,7 +315,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Weekly Touchstone", (960.0, 600.0), Studio::new, view)
+        ..AppSpec::new("Weekly Touchstone", (960.0, 630.0), Studio::new, view)
     });
 }
 
@@ -210,11 +330,16 @@ mod tests {
             system_dark: true,
             scale: 1.0,
         };
-        let mut window = Runtime::new(Studio::new(), view, (960.0, 600.0), env);
+        let mut window = Runtime::new(
+            Studio::with(Config::default()).unwrap(),
+            view,
+            (960.0, 630.0),
+            env,
+        );
         window.frame(0.0);
         let [_, _, width, height] = window.presented("preview").unwrap().0;
         assert_eq!(width, 960.0);
-        assert!(height > 500.0 && height < 600.0, "got {height}");
+        assert!(height > 480.0 && height < 630.0, "got {height}");
     }
 
     #[test]
@@ -231,6 +356,24 @@ mod tests {
         progress.clip_started = Some(after(60));
         let line = describe_progress(&progress, after(3665));
         assert_eq!(line, "REC 1:01:05  |  CLIP 3 1:00:05");
+    }
+
+    #[test]
+    fn keys_come_from_the_config() {
+        let mut keys = Keys {
+            record: "ctrl+shift+r".into(),
+            ..Keys::default()
+        };
+        assert!(Bindings::new(&keys).is_ok());
+        let hints = describe_keys(&keys, false);
+        assert_eq!(hints, "CTRL+SHIFT+R: record   S: screenshot   M: listen");
+
+        keys.clip = "ctrl+nonsense".into();
+        let problem = Bindings::new(&keys).err().unwrap();
+        assert!(
+            problem.starts_with("keys: clip = \"ctrl+nonsense\""),
+            "{problem}"
+        );
     }
 
     #[test]
