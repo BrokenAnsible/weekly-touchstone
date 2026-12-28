@@ -1,0 +1,142 @@
+//! Linux devices, through V4L2.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use v4l::Device;
+use v4l::capability::Flags;
+use v4l::context::{self, Node};
+use v4l::format::FourCC;
+use v4l::fraction::Fraction;
+use v4l::frameinterval::FrameIntervalEnum;
+use v4l::framesize::FrameSizeEnum;
+use v4l::video::Capture;
+
+use crate::{DeviceProblem, DeviceScan, VideoDevice, VideoFormat, VideoMode};
+
+const STABLE_DIR: &str = "/dev/v4l/by-id";
+
+pub fn scan_video_devices() -> io::Result<DeviceScan> {
+    let mut nodes = context::enum_devices();
+    nodes.sort_by_key(Node::index);
+
+    let mut scan = DeviceScan::default();
+    for node in nodes {
+        match read_device(&node) {
+            Ok(Some(device)) => scan.devices.push(device),
+            Ok(None) => {} // A metadata or output node: nothing to capture.
+            Err(error) => scan.problems.push(DeviceProblem {
+                path: node.path().to_path_buf(),
+                error,
+            }),
+        }
+    }
+    Ok(scan)
+}
+
+fn read_device(node: &Node) -> io::Result<Option<VideoDevice>> {
+    let device = Device::with_path(node.path())?;
+    let caps = device.query_caps()?;
+    if !caps.capabilities.contains(Flags::VIDEO_CAPTURE) {
+        return Ok(None);
+    }
+
+    let mut formats = Vec::new();
+    for format in device.enum_formats()? {
+        formats.push(VideoFormat {
+            code: format.fourcc.to_string(),
+            description: format.description,
+            modes: read_modes(&device, format.fourcc)?,
+        });
+    }
+
+    Ok(Some(VideoDevice {
+        name: caps.card,
+        path: node.path().to_path_buf(),
+        stable_path: find_stable_path(Path::new(STABLE_DIR), node.path()),
+        formats,
+    }))
+}
+
+fn read_modes(device: &Device, fourcc: FourCC) -> io::Result<Vec<VideoMode>> {
+    let mut modes = Vec::new();
+    for size in device.enum_framesizes(fourcc)? {
+        // Some drivers give a range instead of a list. Report its largest size.
+        let (width, height) = match size.size {
+            FrameSizeEnum::Discrete(s) => (s.width, s.height),
+            FrameSizeEnum::Stepwise(s) => (s.max_width, s.max_height),
+        };
+        // Not every driver reports frame rates, so a failure here is not fatal.
+        let max_fps = device
+            .enum_frameintervals(fourcc, width, height)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|i| match i.interval {
+                FrameIntervalEnum::Discrete(interval) => fps(interval),
+                FrameIntervalEnum::Stepwise(range) => fps(range.min),
+            })
+            .max_by(f64::total_cmp);
+        modes.push(VideoMode {
+            width,
+            height,
+            max_fps,
+        });
+    }
+    Ok(modes)
+}
+
+/// V4L2 reports seconds per frame, so frames per second is the inverse.
+fn fps(interval: Fraction) -> Option<f64> {
+    (interval.numerator != 0)
+        .then(|| f64::from(interval.denominator) / f64::from(interval.numerator))
+}
+
+/// Finds the link in `dir` that points at `device`.
+fn find_stable_path(dir: &Path, device: &Path) -> Option<PathBuf> {
+    let target = fs::canonicalize(device).ok()?;
+    let mut links: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|link| fs::canonicalize(link).is_ok_and(|t| t == target))
+        .collect();
+    links.sort();
+    links.into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn fps_is_the_inverse_of_the_interval() {
+        assert_eq!(fps(Fraction::new(1, 30)), Some(30.0));
+        assert_eq!(fps(Fraction::new(1001, 60000)).unwrap().round(), 60.0);
+    }
+
+    #[test]
+    fn fps_ignores_a_zero_interval() {
+        assert_eq!(fps(Fraction::new(0, 30)), None);
+    }
+
+    #[test]
+    fn stable_path_matches_the_right_device() {
+        let dir = std::env::temp_dir().join(format!("touchstone-{}", std::process::id()));
+        let by_id = dir.join("by-id");
+        fs::create_dir_all(&by_id).unwrap();
+        for n in 0..3 {
+            fs::write(dir.join(format!("video{n}")), "").unwrap();
+        }
+        symlink("../video0", by_id.join("camera-index0")).unwrap();
+        symlink("../video1", by_id.join("camera-index1")).unwrap();
+
+        let found = find_stable_path(&by_id, &dir.join("video1"));
+        let missing = find_stable_path(&by_id, &dir.join("video2"));
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(found, Some(by_id.join("camera-index1")));
+        assert_eq!(missing, None);
+    }
+}

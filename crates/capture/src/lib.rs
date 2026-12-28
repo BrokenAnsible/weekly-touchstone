@@ -1,14 +1,62 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Finds video capture devices and describes what they can do.
+
+use std::io;
+use std::path::PathBuf;
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+/// One device that can deliver video, such as a webcam or a capture card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoDevice {
+    pub name: String,
+    /// Where the device is right now. This can change between reboots.
+    pub path: PathBuf,
+    /// A path that stays the same, so it is safe to save in the config.
+    pub stable_path: Option<PathBuf>,
+    pub formats: Vec<VideoFormat>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoFormat {
+    /// Four-letter code, such as `MJPG` or `YUYV`.
+    pub code: String,
+    pub description: String,
+    pub modes: Vec<VideoMode>,
+}
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoMode {
+    pub width: u32,
+    pub height: u32,
+    /// Highest frame rate at this size, if the driver reports one.
+    pub max_fps: Option<f64>,
+}
+
+/// The devices found, plus any that could not be read and why.
+#[derive(Debug, Default)]
+pub struct DeviceScan {
+    pub devices: Vec<VideoDevice>,
+    pub problems: Vec<DeviceProblem>,
+}
+
+#[derive(Debug)]
+pub struct DeviceProblem {
+    pub path: PathBuf,
+    pub error: io::Error,
+}
+
+/// Lists every device that can capture video.
+#[cfg(target_os = "linux")]
+pub fn scan_video_devices() -> io::Result<DeviceScan> {
+    linux::scan_video_devices()
+}
+
+/// Lists every device that can capture video.
+#[cfg(not(target_os = "linux"))]
+pub fn scan_video_devices() -> io::Result<DeviceScan> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "listing devices is only built for Linux so far",
+    ))
 }
