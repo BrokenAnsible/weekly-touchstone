@@ -1,0 +1,9 @@
+[package]
+name = "touchstone"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+touchstone-capture = { version = "0.1.0", path = "../../crates/capture" }
+touchstone-core = { version = "0.1.0", path = "../../crates/core" }
+touchstone-log = { version = "0.1.0", path = "../../crates/log" }
