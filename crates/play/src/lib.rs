@@ -1,4 +1,4 @@
-//! Plays part of a video on a loop, with sound.
+//! Shows single pictures from a video, and plays part of it on a loop with sound.
 
 mod reel;
 
@@ -29,6 +29,8 @@ pub struct Loop {
 
 enum Command {
     Play(Loop),
+    /// Show the picture at this time, ready to play the loop.
+    Show(Loop, i64),
     Pause,
     Resume,
     Stop,
@@ -65,6 +67,13 @@ impl Player {
             .store(what.from_ms, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
         self.send(Command::Play(what));
+    }
+
+    /// Shows the picture at `picture_ms` and waits. `toggle_pause` then plays `what`.
+    pub fn show(&self, what: Loop, picture_ms: i64) {
+        self.shared.position_ms.store(picture_ms, Ordering::Relaxed);
+        self.shared.playing.store(false, Ordering::Relaxed);
+        self.send(Command::Show(what, picture_ms));
     }
 
     pub fn toggle_pause(&self) {
@@ -104,6 +113,8 @@ fn run(
     let mut current: Option<Loop> = None;
     let mut reel: Option<Reel> = None;
     let mut speakers: Option<Monitor> = None;
+    // Where to play from after showing a single picture.
+    let mut ready_at: Option<i64> = None;
     loop {
         // Check often enough for smooth video, or just wait if there is none.
         let wait = match reel {
@@ -111,12 +122,21 @@ fn run(
             None => Duration::from_secs(3600),
         };
         let mut start_from = None;
+        let mut picture_at = None;
         match commands.recv_timeout(wait) {
             Ok(first) => {
                 // While a key is held down, only the newest request matters.
                 for command in std::iter::once(first).chain(commands.try_iter()) {
                     match command {
+                        Command::Show(what, picture_ms) => {
+                            start_from = None;
+                            reel = None;
+                            picture_at = Some(picture_ms);
+                            ready_at = Some(what.from_ms);
+                            current = Some(what);
+                        }
                         Command::Play(what) => {
+                            ready_at = None;
                             start_from = Some(what.from_ms);
                             current = Some(what);
                         }
@@ -125,7 +145,8 @@ fn run(
                             reel = None;
                         }
                         Command::Resume => {
-                            start_from = Some(shared.position_ms.load(Ordering::Relaxed));
+                            let position = shared.position_ms.load(Ordering::Relaxed);
+                            start_from = Some(ready_at.take().unwrap_or(position));
                         }
                         Command::Stop => {
                             start_from = None;
@@ -138,6 +159,13 @@ fn run(
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
+        }
+
+        if let (Some(picture_ms), Some(what), None) = (picture_at, &current, start_from) {
+            match reel::picture(what, picture_ms) {
+                Ok(picture) => show(picture),
+                Err(error) => failed(error.to_string()),
+            }
         }
 
         if let Some(reel) = &mut reel
@@ -253,6 +281,37 @@ mod tests {
         assert!((40..=95).contains(&count), "{count} pictures in 3 seconds");
         let size = (WIDTH * HEIGHT * 4) as usize;
         assert!(pictures.lock().unwrap().iter().all(|(_, len)| *len == size));
+    }
+
+    #[test]
+    fn shows_one_picture_and_waits() {
+        let path = make_video("still");
+        let count = Arc::new(Mutex::new(0));
+        let seen = count.clone();
+        let player = Player::new(
+            move |_| *seen.lock().unwrap() += 1,
+            |error| panic!("{error}"),
+        );
+        let what = Loop {
+            video: path.clone(),
+            fps: 30.0,
+            from_ms: 1000,
+            start_ms: 500,
+            end_ms: 2000,
+        };
+        player.show(what, 1966);
+        thread::sleep(Duration::from_millis(1000));
+        assert_eq!(*count.lock().unwrap(), 1);
+        assert_eq!((player.position_ms(), player.is_playing()), (1966, false));
+
+        // Playing starts from the loop's own place, not from the picture.
+        player.toggle_pause();
+        thread::sleep(Duration::from_millis(700));
+        let position = player.position_ms();
+        player.stop();
+        std::fs::remove_file(&path).unwrap();
+        assert!((1000..1900).contains(&position), "at {position}");
+        assert!(*count.lock().unwrap() > 5);
     }
 
     #[test]

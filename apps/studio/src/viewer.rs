@@ -9,7 +9,7 @@ use touchstone_play::Loop;
 const GRACE_MS: i64 = 10_000;
 const STEP_MS: f64 = 500.0;
 const SHORTEST_MS: i64 = 200;
-/// After moving the end, play this much of the run-up to it.
+/// When playing from the end being moved, start this far before it.
 const RUN_UP_MS: i64 = 1500;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,17 +35,24 @@ pub enum Key {
     Close,
 }
 
+/// A picture to stop on, and what to play from there.
+#[derive(Debug, PartialEq)]
+pub struct Shot {
+    pub picture_ms: i64,
+    pub then: Loop,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     Nothing,
-    Play(Loop),
+    Show(Shot),
     Pause,
     Trim {
         recording: String,
         number: usize,
         span: Span,
         /// The clip to show next.
-        then: Loop,
+        then: Shot,
     },
     Toss {
         recording: String,
@@ -120,7 +127,7 @@ impl Viewer {
                     Edge::Start => Edge::End,
                     Edge::End => Edge::Start,
                 };
-                self.play_edge()
+                Effect::Show(self.shot())
             }
             Key::Pause => Effect::Pause,
             Key::Next => self.go(1),
@@ -137,7 +144,7 @@ impl Viewer {
             Key::Undo => match self.items[self.index].undo.pop() {
                 Some(span) => {
                     self.items[self.index].set(span);
-                    self.play_edge()
+                    Effect::Show(self.shot())
                 }
                 None => Effect::Say("Nothing to undo. O goes back to the original clip"),
             },
@@ -154,18 +161,23 @@ impl Viewer {
         }
     }
 
-    /// Plays the current clip from its start.
-    pub fn play(&self) -> Loop {
-        self.item().play_from(self.item().span.start_ms)
-    }
-
-    fn play_edge(&self) -> Effect {
-        let span = self.item().span;
-        let from = match self.edge {
-            Edge::Start => span.start_ms,
-            Edge::End => (span.end_ms - RUN_UP_MS).max(span.start_ms),
+    /// The picture at the end being moved. Playing goes on from the start, or shows the
+    /// run-up to the end.
+    pub fn shot(&self) -> Shot {
+        let item = self.item();
+        let span = item.span;
+        let frame = (1000.0 / item.session.fps).round() as i64;
+        let (picture_ms, from_ms) = match self.edge {
+            Edge::Start => (span.start_ms, span.start_ms),
+            Edge::End => (
+                (span.end_ms - frame).max(span.start_ms),
+                (span.end_ms - RUN_UP_MS).max(span.start_ms),
+            ),
         };
-        Effect::Play(self.item().play_from(from))
+        Shot {
+            picture_ms,
+            then: item.play_from(from_ms),
+        }
     }
 
     fn nudge(&mut self, by_ms: f64) -> Effect {
@@ -198,7 +210,7 @@ impl Viewer {
         }
         item.undo.push(item.span);
         item.set(span);
-        self.play_edge()
+        Effect::Show(self.shot())
     }
 
     fn go(&mut self, by: isize) -> Effect {
@@ -212,7 +224,7 @@ impl Viewer {
         }
         self.index = index;
         self.edge = Edge::Start;
-        Effect::Play(self.play())
+        Effect::Show(self.shot())
     }
 
     fn save(&mut self) -> Effect {
@@ -231,7 +243,7 @@ impl Viewer {
             recording,
             number,
             span,
-            then: self.play(),
+            then: self.shot(),
         }
     }
 }
@@ -255,6 +267,14 @@ impl Item {
 
     pub fn is_changed(&self) -> bool {
         self.span != self.saved
+    }
+
+    /// How far each end has moved from where it was marked, in milliseconds.
+    pub fn moved(&self, edge: Edge) -> i64 {
+        match edge {
+            Edge::Start => self.span.start_ms - self.original.start_ms,
+            Edge::End => self.span.end_ms - self.original.end_ms,
+        }
     }
 
     pub fn is_single(&self) -> bool {
@@ -361,10 +381,14 @@ mod tests {
         viewer.press(Key::SwitchEdge);
         let effect = viewer.press(Key::LaterFrame);
         assert_eq!(viewer.item().span, span(20_000, 40_040));
-        let Effect::Play(what) = effect else {
+        let Effect::Show(shot) = effect else {
             panic!("{effect:?}")
         };
-        assert_eq!((what.from_ms, what.start_ms), (38_540, 20_000));
+        // It stops on the clip's last picture, and plays the run-up to it.
+        assert_eq!((shot.picture_ms, shot.then.from_ms), (40_000, 38_540));
+        assert_eq!(shot.then.start_ms, 20_000);
+        assert_eq!(viewer.item().moved(Edge::Start), -10_000);
+        assert_eq!(viewer.item().moved(Edge::End), 40);
     }
 
     #[test]

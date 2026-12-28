@@ -179,6 +179,8 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
 
 /// Returns whether the key was used.
 fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // Keys act at once. A fade between screens would only get in the way.
+    tx.instant();
     if let Some(viewer) = &mut studio.viewer {
         let used = viewer.on_key(event, &studio.recorder, &studio.news);
         if viewer.is_closed() {
@@ -372,7 +374,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Weekly Touchstone", (960.0, 660.0), Studio::new, view)
+        ..AppSpec::new("Weekly Touchstone", (960.0, 700.0), Studio::new, view)
     });
 }
 

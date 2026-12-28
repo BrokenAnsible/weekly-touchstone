@@ -1,4 +1,4 @@
-//! One run through a piece of video, paced by the clock.
+//! One run through a piece of video, paced by the clock, or one picture from it.
 
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +11,8 @@ use touchstone_media::ffmpeg;
 use crate::{HEIGHT, Loop, WIDTH};
 
 pub const SOUND_RATE: u32 = 48_000;
+
+const PICTURE_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
 
 /// Sound goes out in pieces of 10 ms.
 const PIECE_FRAMES: usize = SOUND_RATE as usize / 100;
@@ -52,11 +54,7 @@ impl Reel {
         };
         let mut video = ffmpeg();
         input(&mut video);
-        let filter = format!(
-            "fps={fps},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,\
-             pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2",
-            fps = what.fps
-        );
+        let filter = format!("fps={},{}", what.fps, fit());
         video
             .args(["-map", "0:v:0", "-vf", &filter])
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
@@ -70,11 +68,10 @@ impl Reel {
             "-",
         ]);
 
-        let picture_bytes = (WIDTH * HEIGHT * 4) as usize;
         Ok(Self {
             from_ms,
             fps: what.fps,
-            pictures: Decoder::start(video, picture_bytes, 8, |bytes| bytes)?,
+            pictures: Decoder::start(video, PICTURE_BYTES, 8, |bytes| bytes)?,
             sound: Decoder::start(sound, PIECE_FRAMES * 8, 50, |bytes| {
                 let samples = bytes.as_chunks().0.iter();
                 samples.map(|sample| f32::from_le_bytes(*sample)).collect()
@@ -172,6 +169,30 @@ impl Reel {
         }
         tick
     }
+}
+
+/// The picture on show at `at_ms`.
+pub fn picture(what: &Loop, at_ms: i64) -> io::Result<Vec<u8>> {
+    let output = ffmpeg()
+        .stdin(Stdio::null())
+        .args(["-ss", &seconds(at_ms)])
+        .arg("-i")
+        .arg(&what.video)
+        .args(["-map", "0:v:0", "-frames:v", "1", "-vf", &fit()])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .output()?;
+    match output.stdout.len() == PICTURE_BYTES {
+        true => Ok(output.stdout),
+        false => Err(io::Error::other("there is no picture there")),
+    }
+}
+
+/// Scales to our size, adding black bars where the shape differs.
+fn fit() -> String {
+    format!(
+        "scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,\
+         pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+    )
 }
 
 /// An FFmpeg whose output is read in pieces of equal size.

@@ -1,14 +1,14 @@
 //! Draws the clip viewer, and carries out what it decides.
 
-use rune::tok::{self, type_};
-use rune::{Chord, Color, El, KeyEvent, Pixels, SurfaceFit, col, el, row, text};
+use rune::tok;
+use rune::{Chord, Color, El, KeyEvent, Pixels, SurfaceFit, col, el, row};
 use touchstone_library::Session;
-use touchstone_play::{HEIGHT, Loop, Player, WIDTH};
+use touchstone_play::{HEIGHT, Player, WIDTH};
 
 use crate::line;
 use crate::news::News;
 use crate::recorder::{Command, Recorder};
-use crate::viewer::{Edge, Effect, Key, Viewer};
+use crate::viewer::{Edge, Effect, Item, Key, Shot, Viewer};
 
 const KEYS: [(&str, Key); 17] = [
     ("h", Key::Earlier),
@@ -29,8 +29,6 @@ const KEYS: [(&str, Key); 17] = [
     ("enter", Key::Save),
     ("escape", Key::Close),
 ];
-const HINT: &str = "H L: move   Shift: one frame   Tab: start or end   Space: pause   \
-                    J K: next, back   X: toss   U: undo   O: original   Enter: save   Esc: live";
 
 /// How finely the marker moves along the strip.
 const STEPS: f32 = 400.0;
@@ -63,7 +61,7 @@ impl ViewerScreen {
             stopped: true,
             drawn: (0, false),
         };
-        screen.play(screen.viewer.play());
+        screen.show(screen.viewer.shot());
         Some(screen)
     }
 
@@ -89,8 +87,11 @@ impl ViewerScreen {
         };
         match self.viewer.press(*key) {
             Effect::Nothing => {}
-            Effect::Play(what) => self.play(what),
-            Effect::Pause if self.stopped => self.play(self.viewer.play()),
+            Effect::Show(shot) => self.show(shot),
+            Effect::Pause if self.stopped => {
+                self.stopped = false;
+                self.player.play(self.viewer.shot().then);
+            }
             Effect::Pause => self.player.toggle_pause(),
             Effect::Trim {
                 recording,
@@ -103,7 +104,7 @@ impl ViewerScreen {
                     number,
                     span,
                 });
-                self.play(then);
+                self.show(then);
             }
             Effect::Toss {
                 recording,
@@ -130,9 +131,9 @@ impl ViewerScreen {
         true
     }
 
-    fn play(&mut self, what: Loop) {
+    fn show(&mut self, shot: Shot) {
         self.stopped = false;
-        self.player.play(what);
+        self.player.show(shot.then, shot.picture_ms);
     }
 
     /// Where the video is in the strip, from 0 to 1.
@@ -153,11 +154,7 @@ impl ViewerScreen {
         };
         let length = (item.span.end_ms - item.span.start_ms) as f64 / 1000.0;
         title += &format!("  |  {length:.1} s");
-        for (applies, note) in [
-            (item.tossed, "TOSSED"),
-            (item.is_changed(), "not saved"),
-            (!self.player.is_playing(), "paused"),
-        ] {
+        for (applies, note) in [(item.tossed, "TOSSED"), (item.is_changed(), "not saved")] {
             if applies {
                 title += &format!("  |  {note}");
             }
@@ -169,9 +166,34 @@ impl ViewerScreen {
             .gap(6.0)
             .child(line(title, theme.text));
         if !item.is_single() {
-            lower = lower.child(self.strip()).child(self.times());
+            lower = lower.child(self.strip()).child(self.ends());
         }
-        lower = lower.child(line(message.unwrap_or(HINT).into(), theme.text_secondary));
+        let moving = match (item.is_single(), self.viewer.edge) {
+            (true, _) => "Taken on its own, so its start and end cannot move",
+            (_, Edge::Start) => {
+                "H: start earlier    L: start later    Shift+H, Shift+L: by one frame    \
+                 Tab: move the end instead"
+            }
+            (_, Edge::End) => {
+                "H: end earlier    L: end later    Shift+H, Shift+L: by one frame    \
+                 Tab: move the start instead"
+            }
+        };
+        let play = if self.player.is_playing() {
+            "pause"
+        } else {
+            "play"
+        };
+        let toss = if item.tossed { "bring back" } else { "toss" };
+        let rest = format!(
+            "Space: {play}    J: next clip    K: previous    X: {toss}    U: undo    \
+             O: original    Enter: save    Esc: live view"
+        );
+        lower = lower
+            .child(line(moving.into(), theme.text))
+            .child(line(rest, theme.text_secondary))
+            // Always there, so the picture does not jump when a message comes and goes.
+            .child(line(message.unwrap_or(" ").into(), yellow()));
         col()
             .w_full()
             .h_full()
@@ -197,11 +219,7 @@ impl ViewerScreen {
         let part = |ms: i64, color: Color| el().h_full().grow((ms as f32).max(0.001)).fill(color);
         let handle = |edge: Edge| {
             let chosen = self.viewer.edge == edge;
-            let color = if chosen {
-                Color::srgb_u8(255, 205, 60)
-            } else {
-                theme.text
-            };
+            let color = if chosen { yellow() } else { theme.text };
             el().w(5.0).h_full().fill(color)
         };
         let marker = self.marker();
@@ -229,26 +247,43 @@ impl ViewerScreen {
             )
     }
 
-    fn times(&self) -> El {
+    /// Both ends in words, with the one being moved in yellow.
+    fn ends(&self) -> El {
         let theme = tok::theme(true);
         let item = self.viewer.item();
-        let small = |ms: i64| line(clock(ms), theme.text_secondary);
-        let edge = match self.viewer.edge {
-            Edge::Start => "moving the start",
-            Edge::End => "moving the end",
+        let end = |edge: Edge| {
+            let chosen = self.viewer.edge == edge;
+            let color = if chosen {
+                yellow()
+            } else {
+                theme.text_secondary
+            };
+            line(describe_end(item, edge), color)
         };
-        let middle = format!(
-            "{} - {}   {edge}",
-            clock(item.span.start_ms),
-            clock(item.span.end_ms)
-        );
         row()
             .w_full()
-            .child(small(item.view.start_ms))
+            .child(end(Edge::Start))
             .child(el().grow(1.0))
-            .child(text(middle).font(type_::BODY).color(theme.text))
-            .child(el().grow(1.0))
-            .child(small(item.view.end_ms))
+            .child(end(Edge::End))
+    }
+}
+
+fn yellow() -> Color {
+    Color::srgb_u8(255, 205, 60)
+}
+
+/// Such as `START 0:04.0  (1.5 s earlier)`.
+fn describe_end(item: &Item, edge: Edge) -> String {
+    let (name, at) = match edge {
+        Edge::Start => ("START", item.span.start_ms),
+        Edge::End => ("END", item.span.end_ms),
+    };
+    let moved = item.moved(edge);
+    let by = moved.abs() as f64 / 1000.0;
+    match moved {
+        0 => format!("{name} {}", clock(at)),
+        ..0 => format!("{name} {}  ({by:.2} s earlier)", clock(at)),
+        _ => format!("{name} {}  ({by:.2} s later)", clock(at)),
     }
 }
 
