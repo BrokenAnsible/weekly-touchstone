@@ -1,10 +1,13 @@
-//! Finds video capture devices and describes what they can do.
+//! Finds video capture devices and reads frames from them.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+mod frame;
 #[cfg(target_os = "linux")]
 mod linux;
+
+pub use frame::{DecodeError, Frame, RgbImage};
 
 /// One device that can deliver video, such as a webcam or a capture card.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,5 +61,20 @@ pub fn scan_video_devices() -> io::Result<DeviceScan> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "listing devices is only built for Linux so far",
+    ))
+}
+
+/// Captures one frame at the device's largest supported size.
+#[cfg(target_os = "linux")]
+pub fn capture_frame(device: &Path) -> io::Result<Frame> {
+    linux::capture_frame(device)
+}
+
+/// Captures one frame at the device's largest supported size.
+#[cfg(not(target_os = "linux"))]
+pub fn capture_frame(_device: &Path) -> io::Result<Frame> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "capturing is only built for Linux so far",
     ))
 }

@@ -7,3 +7,4 @@ edition = "2024"
 touchstone-capture = { version = "0.1.0", path = "../../crates/capture" }
 touchstone-core = { version = "0.1.0", path = "../../crates/core" }
 touchstone-log = { version = "0.1.0", path = "../../crates/log" }
+touchstone-record = { version = "0.1.0", path = "../../crates/record" }

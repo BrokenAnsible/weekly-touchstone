@@ -3,19 +3,30 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use v4l::Device;
+use v4l::buffer::{Flags as BufferFlags, Type};
 use v4l::capability::Flags;
 use v4l::context::{self, Node};
-use v4l::format::FourCC;
+use v4l::format::{Format, FourCC};
 use v4l::fraction::Fraction;
 use v4l::frameinterval::FrameIntervalEnum;
 use v4l::framesize::FrameSizeEnum;
+use v4l::io::mmap::Stream;
+use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
+use v4l::video::capture::Parameters;
 
-use crate::{DeviceProblem, DeviceScan, VideoDevice, VideoFormat, VideoMode};
+use crate::{DeviceProblem, DeviceScan, Frame, VideoDevice, VideoFormat, VideoMode};
 
 const STABLE_DIR: &str = "/dev/v4l/by-id";
+
+/// Webcams start dark while they adjust exposure, so the first frames are skipped.
+const WARM_UP_FRAMES: usize = 15;
+/// How many damaged frames to put up with after that.
+const MAX_BAD_FRAMES: usize = 30;
+const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn scan_video_devices() -> io::Result<DeviceScan> {
     let mut nodes = context::enum_devices();
@@ -105,9 +116,90 @@ fn find_stable_path(dir: &Path, device: &Path) -> Option<PathBuf> {
     links.into_iter().next()
 }
 
+pub fn capture_frame(path: &Path) -> io::Result<Frame> {
+    let device = Device::with_path(path)?;
+
+    let mut formats = Vec::new();
+    for format in device.enum_formats()? {
+        let code = format.fourcc.to_string();
+        if Frame::can_decode(&code) {
+            let modes = read_modes(&device, format.fourcc)?;
+            formats.push((format.fourcc, modes));
+        }
+    }
+    let (fourcc, mode) = best_mode(&formats).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the device has no format we can read yet (MJPG or YUYV)",
+        )
+    })?;
+
+    // The driver may adjust what we ask for, so use what it says it chose.
+    let format = device.set_format(&Format::new(mode.width, mode.height, fourcc))?;
+    if let Some(fps) = mode.max_fps {
+        // Only a preference: some drivers do not let you set the rate.
+        let _ = device.set_params(&Parameters::with_fps(fps.round() as u32));
+    }
+
+    let mut stream = Stream::with_buffers(&device, Type::VideoCapture, 4)?;
+    stream.set_timeout(FRAME_TIMEOUT);
+    for _ in 0..WARM_UP_FRAMES {
+        stream.next()?;
+    }
+    for _ in 0..MAX_BAD_FRAMES {
+        let (buffer, meta) = stream.next()?;
+        let used = meta.bytesused as usize;
+        if meta.flags.contains(BufferFlags::ERROR) || used == 0 {
+            continue;
+        }
+        return Ok(Frame {
+            width: format.width,
+            height: format.height,
+            stride: format.stride,
+            code: format.fourcc.to_string(),
+            data: buffer[..used.min(buffer.len())].to_vec(),
+        });
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "the device only sent damaged frames",
+    ))
+}
+
+/// Picks the largest size, then the highest frame rate at that size.
+fn best_mode(formats: &[(FourCC, Vec<VideoMode>)]) -> Option<(FourCC, &VideoMode)> {
+    formats
+        .iter()
+        .flat_map(|(fourcc, modes)| modes.iter().map(move |mode| (*fourcc, mode)))
+        .max_by(|(_, a), (_, b)| {
+            let area = |m: &VideoMode| u64::from(m.width) * u64::from(m.height);
+            let fps = |m: &VideoMode| m.max_fps.unwrap_or(0.0);
+            area(a).cmp(&area(b)).then(fps(a).total_cmp(&fps(b)))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn best_mode_prefers_size_then_speed() {
+        let mode = |width, height, fps| VideoMode {
+            width,
+            height,
+            max_fps: Some(fps),
+        };
+        let formats = [
+            (
+                FourCC::new(b"MJPG"),
+                vec![mode(1280, 720, 30.0), mode(640, 480, 60.0)],
+            ),
+            (FourCC::new(b"YUYV"), vec![mode(1280, 720, 10.0)]),
+        ];
+        let (fourcc, best) = best_mode(&formats).unwrap();
+        assert_eq!(fourcc, FourCC::new(b"MJPG"));
+        assert_eq!((best.width, best.height), (1280, 720));
+    }
     use std::os::unix::fs::symlink;
 
     #[test]

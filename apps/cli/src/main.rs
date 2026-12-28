@@ -1,14 +1,18 @@
 use std::env;
+use std::error::Error;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use touchstone_capture::{DeviceScan, VideoMode, scan_video_devices};
+use touchstone_capture::{DeviceScan, VideoMode, capture_frame, scan_video_devices};
+use touchstone_record::{default_screenshot_dir, save_screenshot};
 
 const USAGE: &str = "\
 Usage: touchstone <command>
 
 Commands:
-  devices   List video devices and the formats they support";
+  devices               List video devices and the formats they support
+  screenshot [DEVICE]   Save one frame as a PNG (uses the first device if none is given)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -16,6 +20,8 @@ fn main() -> ExitCode {
 
     match args.as_slice() {
         ["devices"] => devices(),
+        ["screenshot"] => screenshot(None),
+        ["screenshot", device] if !device.starts_with('-') => screenshot(Some(Path::new(device))),
         [] | ["help" | "-h" | "--help"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -38,6 +44,37 @@ fn devices() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn screenshot(device: Option<&Path>) -> ExitCode {
+    match take_screenshot(device) {
+        Ok(path) => {
+            println!("Saved {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Could not take a screenshot: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn take_screenshot(device: Option<&Path>) -> Result<PathBuf, Box<dyn Error>> {
+    let device = match device {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let first = scan_video_devices()?.devices.into_iter().next();
+            first.ok_or("no video device found")?.path
+        }
+    };
+    let dir = default_screenshot_dir().ok_or("could not find your Pictures folder")?;
+
+    let frame = capture_frame(&device).map_err(|error| match error.kind() {
+        io::ErrorKind::ResourceBusy => format!("{} is in use by another app", device.display()),
+        _ => format!("{}: {error}", device.display()),
+    })?;
+    println!("Captured {}x{} {}", frame.width, frame.height, frame.code);
+    Ok(save_screenshot(&frame.to_rgb()?, &dir)?)
 }
 
 fn print_scan(scan: &DeviceScan) {
