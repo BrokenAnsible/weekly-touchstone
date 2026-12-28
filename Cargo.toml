@@ -1,3 +1,18 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
+
+# Unoptimized code is too slow to decode live video, so speed up those parts
+# even in ordinary `cargo run` builds.
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.touchstone-capture]
+opt-level = 3
+
+# Debug info for Rune's many crates only slows the build down.
+[profile.dev.package."*"]
+debug = false

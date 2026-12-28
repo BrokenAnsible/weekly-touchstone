@@ -1,0 +1,12 @@
+[package]
+name = "touchstone-studio"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+touchstone-capture = { version = "0.1.0", path = "../../crates/capture" }
+
+# Rune is pre-release, so this stays pinned to one tested commit.
+[dependencies.rune]
+git = "https://github.com/anomalyco/rune"
+rev = "d04aa428d1ea50281e3973116af439692e8b488f"

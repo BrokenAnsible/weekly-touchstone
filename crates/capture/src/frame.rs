@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-pub use image::RgbImage;
+pub use image::{RgbImage, RgbaImage};
 
 /// One frame exactly as the device sent it.
 #[derive(Debug, Clone)]
@@ -51,6 +51,12 @@ impl Frame {
             "YUYV" => self.yuyv_to_rgb(),
             other => Err(DecodeError::UnsupportedFormat(other.to_string())),
         }
+    }
+
+    /// The same picture with an opaque alpha channel, which is what the window draws.
+    pub fn to_rgba(&self) -> Result<RgbaImage, DecodeError> {
+        self.to_rgb()
+            .map(|image| image::DynamicImage::ImageRgb8(image).into_rgba8())
     }
 
     /// YUYV packs two pixels into four bytes: Y0 U Y1 V.
@@ -128,6 +134,12 @@ mod tests {
         assert_eq!(image.get_pixel(1, 0).0, [255, 255, 255]);
         let [r, g, b] = image.get_pixel(0, 1).0;
         assert!(r > 250 && g < 5 && b < 5, "got {r},{g},{b}");
+    }
+
+    #[test]
+    fn rgba_is_opaque() {
+        let image = yuyv(2, 1, 4, vec![235, 128, 16, 128]).to_rgba().unwrap();
+        assert_eq!(image.into_raw(), [255, 255, 255, 255, 0, 0, 0, 255]);
     }
 
     #[test]

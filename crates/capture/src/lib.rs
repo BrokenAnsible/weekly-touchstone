@@ -7,7 +7,7 @@ mod frame;
 #[cfg(target_os = "linux")]
 mod linux;
 
-pub use frame::{DecodeError, Frame, RgbImage};
+pub use frame::{DecodeError, Frame, RgbImage, RgbaImage};
 
 /// One device that can deliver video, such as a webcam or a capture card.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,17 +64,46 @@ pub fn scan_video_devices() -> io::Result<DeviceScan> {
     ))
 }
 
-/// Captures one frame at the device's largest supported size.
-#[cfg(target_os = "linux")]
-pub fn capture_frame(device: &Path) -> io::Result<Frame> {
-    linux::capture_frame(device)
+/// An open device, already sending video.
+pub struct VideoSource {
+    #[cfg(target_os = "linux")]
+    inner: linux::Source,
 }
 
-/// Captures one frame at the device's largest supported size.
-#[cfg(not(target_os = "linux"))]
-pub fn capture_frame(_device: &Path) -> io::Result<Frame> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "capturing is only built for Linux so far",
-    ))
+impl VideoSource {
+    /// Opens the device at its largest supported size and starts it.
+    pub fn open(device: &Path) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        return Ok(Self {
+            inner: linux::Source::open(device)?,
+        });
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = device;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "capturing is only built for Linux so far",
+            ))
+        }
+    }
+
+    /// Waits for the next undamaged frame.
+    pub fn next_frame(&mut self) -> io::Result<Frame> {
+        #[cfg(target_os = "linux")]
+        return self.inner.next_frame();
+        #[cfg(not(target_os = "linux"))]
+        unreachable!("`open` always fails here")
+    }
+}
+
+/// Webcams start dark while they adjust exposure, so a still skips the first frames.
+const WARM_UP_FRAMES: usize = 15;
+
+/// Opens the device just long enough to capture one frame.
+pub fn capture_frame(device: &Path) -> io::Result<Frame> {
+    let mut source = VideoSource::open(device)?;
+    for _ in 0..WARM_UP_FRAMES {
+        source.next_frame()?;
+    }
+    source.next_frame()
 }

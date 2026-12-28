@@ -22,9 +22,7 @@ use crate::{DeviceProblem, DeviceScan, Frame, VideoDevice, VideoFormat, VideoMod
 
 const STABLE_DIR: &str = "/dev/v4l/by-id";
 
-/// Webcams start dark while they adjust exposure, so the first frames are skipped.
-const WARM_UP_FRAMES: usize = 15;
-/// How many damaged frames to put up with after that.
+/// How many damaged frames in a row to put up with.
 const MAX_BAD_FRAMES: usize = 30;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -116,54 +114,61 @@ fn find_stable_path(dir: &Path, device: &Path) -> Option<PathBuf> {
     links.into_iter().next()
 }
 
-pub fn capture_frame(path: &Path) -> io::Result<Frame> {
-    let device = Device::with_path(path)?;
+pub struct Source {
+    stream: Stream<'static>,
+    format: Format,
+}
 
-    let mut formats = Vec::new();
-    for format in device.enum_formats()? {
-        let code = format.fourcc.to_string();
-        if Frame::can_decode(&code) {
-            let modes = read_modes(&device, format.fourcc)?;
-            formats.push((format.fourcc, modes));
+impl Source {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let device = Device::with_path(path)?;
+
+        let mut formats = Vec::new();
+        for format in device.enum_formats()? {
+            if Frame::can_decode(&format.fourcc.to_string()) {
+                formats.push((format.fourcc, read_modes(&device, format.fourcc)?));
+            }
         }
-    }
-    let (fourcc, mode) = best_mode(&formats).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the device has no format we can read yet (MJPG or YUYV)",
-        )
-    })?;
+        let (fourcc, mode) = best_mode(&formats).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the device has no format we can read yet (MJPG or YUYV)",
+            )
+        })?;
 
-    // The driver may adjust what we ask for, so use what it says it chose.
-    let format = device.set_format(&Format::new(mode.width, mode.height, fourcc))?;
-    if let Some(fps) = mode.max_fps {
-        // Only a preference: some drivers do not let you set the rate.
-        let _ = device.set_params(&Parameters::with_fps(fps.round() as u32));
-    }
-
-    let mut stream = Stream::with_buffers(&device, Type::VideoCapture, 4)?;
-    stream.set_timeout(FRAME_TIMEOUT);
-    for _ in 0..WARM_UP_FRAMES {
-        stream.next()?;
-    }
-    for _ in 0..MAX_BAD_FRAMES {
-        let (buffer, meta) = stream.next()?;
-        let used = meta.bytesused as usize;
-        if meta.flags.contains(BufferFlags::ERROR) || used == 0 {
-            continue;
+        // The driver may adjust what we ask for, so keep what it says it chose.
+        let format = device.set_format(&Format::new(mode.width, mode.height, fourcc))?;
+        if let Some(fps) = mode.max_fps {
+            // Only a preference: some drivers do not let you set the rate.
+            let _ = device.set_params(&Parameters::with_fps(fps.round() as u32));
         }
-        return Ok(Frame {
-            width: format.width,
-            height: format.height,
-            stride: format.stride,
-            code: format.fourcc.to_string(),
-            data: buffer[..used.min(buffer.len())].to_vec(),
-        });
+
+        // The stream keeps the device open by itself.
+        let mut stream = Stream::with_buffers(&device, Type::VideoCapture, 4)?;
+        stream.set_timeout(FRAME_TIMEOUT);
+        Ok(Self { stream, format })
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "the device only sent damaged frames",
-    ))
+
+    pub fn next_frame(&mut self) -> io::Result<Frame> {
+        for _ in 0..MAX_BAD_FRAMES {
+            let (buffer, meta) = self.stream.next()?;
+            let used = meta.bytesused as usize;
+            if meta.flags.contains(BufferFlags::ERROR) || used == 0 {
+                continue;
+            }
+            return Ok(Frame {
+                width: self.format.width,
+                height: self.format.height,
+                stride: self.format.stride,
+                code: self.format.fourcc.to_string(),
+                data: buffer[..used.min(buffer.len())].to_vec(),
+            });
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the device only sent damaged frames",
+        ))
+    }
 }
 
 /// Picks the largest size, then the highest frame rate at that size.
