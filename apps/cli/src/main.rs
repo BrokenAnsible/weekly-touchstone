@@ -1,4 +1,7 @@
+mod ask;
 mod doctor;
+mod find;
+mod report;
 
 use std::env;
 use std::error::Error;
@@ -6,10 +9,12 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use ask::Terminal;
 use touchstone_capture::{
     DeviceScan, VideoMode, capture_frame, find_video_device, scan_video_devices, sound_inputs,
+    sources,
 };
-use touchstone_core::Config;
+use touchstone_core::{Config, save_sources};
 use touchstone_library::{Session, default_log_path, parse_tags};
 use touchstone_log::EventLog;
 use touchstone_media::install;
@@ -19,14 +24,16 @@ const USAGE: &str = "\
 Usage: touchstone <command>
 
 Getting ready:
-  setup                 Download FFmpeg, write a config file and run doctor
+  setup                 Download FFmpeg, find your devices and check that it all works
   doctor                Check that everything needed is there and working
   devices               List video devices and sound inputs
+  report                Print details about this computer to share when asking for help
   config                Show where the config file is and whether it is valid
   config init           Write a config file with every setting explained
 
 Using it:
-  screenshot [DEVICE]   Save one frame as a PNG. DEVICE is part of a name, or a path
+  screenshot [DEVICE]   Save one frame as a PNG. DEVICE is a source's number,
+                        part of a name, or a path
   clips [TAGS]          List clips, or only those with all of these tags, such as
                         \"Elden Ring, Boss Run\"
   log                   Show the newest events, such as recordings and clips";
@@ -40,6 +47,10 @@ fn main() -> ExitCode {
     let outcome = match args.as_slice() {
         ["setup"] => setup(),
         ["doctor"] => Ok(doctor::run()),
+        ["report"] => {
+            report::print();
+            Ok(ExitCode::SUCCESS)
+        }
         ["devices"] => devices(),
         ["config"] => config(),
         ["config", "init"] => config_init(),
@@ -73,13 +84,19 @@ fn setup() -> Outcome {
         println!("Saved to {}", folder.display());
     }
 
+    println!();
+
     let path = Config::path().ok_or("could not find your config folder")?;
-    match Config::create(&path) {
-        Ok(()) => println!("Wrote {}", path.display()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            println!("Keeping your config file, {}", path.display());
-        }
-        Err(error) => return Err(error.into()),
+    let config = Config::load()?;
+    let sources = find::run(&config, &mut Terminal::new())?;
+    save_sources(&path, &sources)?;
+    println!("\nWrote {}", path.display());
+    if !sources.is_empty() {
+        let keys: Vec<String> = sources
+            .iter()
+            .map(|(number, source)| format!("{number} for {}", source.name))
+            .collect();
+        println!("In the app, press {}.", keys.join(", "));
     }
     println!();
     Ok(doctor::run())
@@ -158,13 +175,25 @@ fn log() -> Outcome {
 
 fn screenshot(device: Option<&str>) -> Outcome {
     let config = Config::load()?;
-    let path = take_screenshot(device.unwrap_or(&config.video.device), &config)?;
+    let path = take_screenshot(device, &config)?;
     println!("Saved {}", path.display());
     Ok(ExitCode::SUCCESS)
 }
 
-fn take_screenshot(device: &str, config: &Config) -> Result<PathBuf, Box<dyn Error>> {
-    let device = find_video_device(device)?.path;
+fn take_screenshot(wanted: Option<&str>, config: &Config) -> Result<PathBuf, Box<dyn Error>> {
+    let all = sources(config)?;
+    let number = wanted.and_then(|wanted| wanted.parse::<u8>().ok());
+    let source = match (wanted, number) {
+        (None, _) => all.first(),
+        (_, Some(number)) => all.iter().find(|source| source.number == number),
+        _ => None,
+    };
+    let device = match (source, wanted) {
+        (Some(source), _) => source.video_device()?,
+        (None, Some(wanted)) if number.is_none() => find_video_device(wanted)?,
+        (None, _) => return Err("there is no such source. See: touchstone devices".into()),
+    };
+    let device = device.path;
     let dir = config
         .folders
         .screenshots()

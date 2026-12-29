@@ -2183,6 +2183,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -2205,6 +2206,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 name = "touchstone"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "touchstone-capture",
  "touchstone-core",
  "touchstone-library",
@@ -2219,6 +2221,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "image",
+ "touchstone-core",
  "v4l",
 ]
 
@@ -2229,6 +2232,7 @@ dependencies = [
  "dirs",
  "serde",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]

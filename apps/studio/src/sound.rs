@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use touchstone_capture::{AudioSource, Monitor};
+use touchstone_capture::{Monitor, Source};
 
 use crate::news::News;
 use crate::recorder::Tape;
+use crate::selector::Selector;
 
 const RETRY_EVERY: Duration = Duration::from_secs(3);
 /// A working input sends something, even in a silent room. After this long with nothing,
@@ -62,38 +63,72 @@ impl Sound {
         self.level.store(level.to_bits(), Ordering::Relaxed);
     }
 
-    /// Keeps the input whose name contains `wanted` open, coming back to it if it is unplugged.
-    pub fn start(&self, wanted: String, tape: Tape, news: News) {
+    /// Forgets the input that was on, while another is being opened.
+    pub fn clear(&self) {
+        *self.input.lock().unwrap() = None;
+        self.set_level(0.0);
+    }
+
+    /// Keeps the sound of whichever source is on open, coming back to it if it is
+    /// unplugged.
+    pub fn start(&self, selector: Selector, tape: Tape, news: News) {
         let sound = self.clone();
         thread::spawn(move || {
             let mut last_error = String::new();
             loop {
-                let error = sound.run(&wanted, &tape, &news).unwrap_err().to_string();
-                *sound.input.lock().unwrap() = None;
-                sound.set_level(0.0);
+                let place = selector.current();
+                let result = match selector.source() {
+                    Some(source) => sound.run(&source, place, &selector, &tape, &news),
+                    None => Err(io::Error::other("there is no source")),
+                };
+                if selector.current() != place {
+                    last_error.clear();
+                    continue;
+                }
+                let Err(error) = result else { continue };
+                sound.clear();
+                let error = error.to_string();
                 // Say it once, not every few seconds.
                 if error != last_error {
                     news.say(format!("No sound: {error}"));
                     last_error = error;
                 }
                 news.wake();
-                thread::sleep(RETRY_EVERY);
+                selector.wait_for_change(place, RETRY_EVERY);
             }
         });
     }
 
-    /// Only returns when the input fails.
-    fn run(&self, wanted: &str, tape: &Tape, news: &News) -> io::Result<std::convert::Infallible> {
-        let source = AudioSource::open(wanted)?;
+    /// Returns when another source is chosen.
+    fn run(
+        &self,
+        chosen: &Source,
+        place: usize,
+        selector: &Selector,
+        tape: &Tape,
+        news: &News,
+    ) -> io::Result<()> {
+        let source = chosen.open_sound()?;
+        if selector.current() != place {
+            return Ok(());
+        }
         *self.input.lock().unwrap() = Some(Input {
             name: source.name.clone(),
             rate: source.rate,
         });
+        if selector.current() != place {
+            // Another one was chosen just now, so take that back.
+            self.clear();
+            return Ok(());
+        }
         let mut monitor = None;
         let mut level: f32 = 0.0;
         let mut last_heard = Instant::now();
         loop {
             let chunk = source.next_chunk(Duration::from_millis(200))?;
+            if selector.current() != place {
+                return Ok(());
+            }
 
             if !self.is_listening() || self.hushed.load(Ordering::Relaxed) {
                 monitor = None;

@@ -6,41 +6,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use touchstone_capture::{AudioSource, VideoSource, find_video_device};
+use touchstone_capture::{Source, VideoSource, sources};
 use touchstone_core::Config;
 use touchstone_media::{Encoder, install, tool, version};
 
 /// What is fine, or what is wrong and how to fix it.
-type Check = Result<String, String>;
+pub type Check = Result<String, String>;
 
 pub fn run() -> ExitCode {
-    let (config, config_check) = match Config::load() {
-        Ok(config) => {
-            let file = Config::path().filter(|path| path.exists());
-            let note = file.map_or("using defaults".into(), |path| path.display().to_string());
-            (config, Ok(note))
-        }
-        Err(error) => (Config::default(), Err(error.to_string())),
-    };
-    let checks = [
-        ("Config", config_check),
-        ("FFmpeg", ffmpeg()),
-        ("Encoders", encoders()),
-        ("Camera", camera(&config)),
-        ("Sound", sound(&config)),
-        ("Recordings", folder(config.folders.recordings())),
-        ("Screenshots", folder(config.folders.screenshots())),
-    ];
-
+    let (config, config_check) = load_config();
     let mut problems = 0;
-    for (name, check) in checks {
-        match check {
-            Ok(note) => println!("  ok   {name:<12} {note}"),
-            Err(problem) => {
-                problems += 1;
-                println!("  BAD  {name:<12} {problem}");
-            }
-        }
+    for (name, check) in checks(&config, config_check) {
+        problems += usize::from(check.is_err());
+        print(&name, &check);
     }
     println!();
     match problems {
@@ -49,6 +27,54 @@ pub fn run() -> ExitCode {
         n => println!("{n} problems found."),
     }
     ExitCode::from(u8::from(problems > 0))
+}
+
+pub fn print(name: &str, check: &Check) {
+    println!("{}", line(name, check));
+}
+
+pub fn line(name: &str, check: &Check) -> String {
+    match check {
+        Ok(note) => format!("  ok   {name:<12} {note}"),
+        Err(problem) => format!("  BAD  {name:<12} {problem}"),
+    }
+}
+
+/// The settings, or the defaults if the file has a mistake, and how reading it went.
+pub fn load_config() -> (Config, Check) {
+    match Config::load() {
+        Ok(config) => {
+            let file = Config::path().filter(|path| path.exists());
+            let note = file.map_or("using defaults".into(), |path| path.display().to_string());
+            (config, Ok(note))
+        }
+        Err(error) => (Config::default(), Err(error.to_string())),
+    }
+}
+
+pub fn checks(config: &Config, config_check: Check) -> Vec<(String, Check)> {
+    let mut checks = vec![
+        ("Config".into(), config_check),
+        ("FFmpeg".into(), ffmpeg()),
+        ("Encoders".into(), encoders()),
+        ("Recordings".into(), folder(config.folders.recordings())),
+        ("Screenshots".into(), folder(config.folders.screenshots())),
+    ];
+    match sources(config) {
+        Ok(found) if found.is_empty() => checks.push((
+            "Sources".into(),
+            Err("no video device found. For help, run: touchstone setup".into()),
+        )),
+        Ok(found) => {
+            for source in found {
+                let title = format!("{} {}", source.number, source.name);
+                checks.push((title, picture(&source)));
+                checks.push(("  sound".into(), sound(&source)));
+            }
+        }
+        Err(error) => checks.push(("Sources".into(), Err(error.to_string()))),
+    }
+    checks
 }
 
 fn ffmpeg() -> Check {
@@ -75,27 +101,31 @@ fn encoders() -> Check {
     }
 }
 
-fn camera(config: &Config) -> Check {
-    let device = find_video_device(&config.video.device).map_err(|error| error.to_string())?;
+pub fn picture(source: &Source) -> Check {
+    let device = source.video_device().map_err(|error| error.to_string())?;
+    let name = device.short_name();
     let frame = VideoSource::open(&device.path).and_then(|mut source| source.next_frame());
     match frame {
         Ok(frame) => Ok(format!(
-            "{}, {}x{} {}",
-            device.name, frame.width, frame.height, frame.code
+            "{name}, {}x{} {}",
+            frame.width, frame.height, frame.code
         )),
         Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
-            Err(format!("{} is in use by another app", device.name))
+            Err(format!("{name} is in use by another app"))
         }
-        Err(error) => Err(format!("{}: {error}", device.name)),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(format!(
+            "{name} sends no picture. Is something plugged into it and switched on?"
+        )),
+        Err(error) => Err(format!("{name}: {error}")),
     }
 }
 
-fn sound(config: &Config) -> Check {
-    let source = AudioSource::open(&config.audio.device).map_err(|error| error.to_string())?;
-    match source.next_chunk(Duration::from_secs(3)) {
-        Ok(Some(_)) => Ok(format!("{}, {} Hz", source.name, source.rate)),
-        Ok(None) => Err(format!("{} sends nothing", source.name)),
-        Err(error) => Err(format!("{}: {error}", source.name)),
+pub fn sound(source: &Source) -> Check {
+    let input = source.open_sound().map_err(|error| error.to_string())?;
+    match input.next_chunk(Duration::from_secs(3)) {
+        Ok(Some(_)) => Ok(format!("{}, {} Hz", input.name, input.rate)),
+        Ok(None) => Err(format!("{} sends nothing", input.name)),
+        Err(error) => Err(format!("{}: {error}", input.name)),
     }
 }
 

@@ -2,20 +2,19 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
 use touchstone_capture::Frame;
 use touchstone_record::save_screenshot;
 
-use crate::feed::Feed;
 use crate::news::News;
 use crate::recorder::{Command, Recorder};
 
 /// Grabs the frame on screen right now, then saves it in the background.
-pub fn take(folder: Option<PathBuf>, feed: &Feed, recorder: &Recorder, news: &News) {
+pub fn take(folder: Option<PathBuf>, frame: Option<Arc<Frame>>, recorder: &Recorder, news: &News) {
     let at = Instant::now();
-    let frame = feed.latest_frame();
     let (recorder, news) = (recorder.clone(), news.clone());
     thread::spawn(move || match save(frame.as_deref(), folder.as_deref()) {
         Ok(path) => {

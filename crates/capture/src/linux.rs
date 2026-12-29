@@ -18,7 +18,7 @@ use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
 use v4l::video::capture::Parameters;
 
-use crate::{DeviceProblem, DeviceScan, Frame, VideoDevice, VideoFormat, VideoMode};
+use crate::{DeviceProblem, DeviceScan, Frame, VideoDevice, VideoFormat, VideoMode, usb};
 
 const STABLE_DIR: &str = "/dev/v4l/by-id";
 
@@ -64,6 +64,7 @@ fn read_device(node: &Node) -> io::Result<Option<VideoDevice>> {
         name: caps.card,
         path: node.path().to_path_buf(),
         stable_path: find_stable_path(Path::new(STABLE_DIR), node.path()),
+        usb: usb::of_video(node.path()),
         formats,
     }))
 }

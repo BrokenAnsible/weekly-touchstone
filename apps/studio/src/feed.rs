@@ -7,9 +7,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rune::{Pixels, Waker};
-use touchstone_capture::{Frame, VideoSource, find_video_device};
+use touchstone_capture::{Frame, Source, VideoSource};
 
 use crate::recorder::Tape;
+use crate::selector::Selector;
+
+const RETRY_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -24,13 +27,15 @@ pub enum Status {
     Failed(String),
 }
 
+/// The newest frame exactly as the camera sent it, and the place of its source.
+type Latest = (usize, Arc<Frame>);
+
 /// The newest picture and how the camera is doing. Clones share everything.
 #[derive(Clone)]
 pub struct Feed {
     pub picture: Pixels,
     status: Arc<Mutex<Status>>,
-    /// The newest frame exactly as the camera sent it, for screenshots.
-    latest: Arc<Mutex<Option<Arc<Frame>>>>,
+    latest: Arc<Mutex<Option<Latest>>>,
     /// Frames per second the camera promised.
     fps: Arc<Mutex<Option<f64>>>,
     pub tape: Tape,
@@ -53,9 +58,12 @@ impl Feed {
         self.status.lock().unwrap().clone()
     }
 
-    /// The newest frame, or `None` when the camera is not running.
-    pub fn latest_frame(&self) -> Option<Arc<Frame>> {
-        self.latest.lock().unwrap().clone()
+    /// The newest frame from the source at `place`, or `None` when it is not running. A
+    /// late frame from the source before it does not count.
+    pub fn latest_frame(&self, place: usize) -> Option<Arc<Frame>> {
+        let latest = self.latest.lock().unwrap();
+        let (from, frame) = latest.as_ref()?;
+        (*from == place).then(|| frame.clone())
     }
 
     /// Stops preparing pictures that nobody can see. The camera keeps running, so the
@@ -68,7 +76,7 @@ impl Feed {
         *self.fps.lock().unwrap()
     }
 
-    fn set_latest(&self, frame: Option<Arc<Frame>>) {
+    fn set_latest(&self, frame: Option<Latest>) {
         *self.latest.lock().unwrap() = frame;
     }
 
@@ -76,20 +84,44 @@ impl Feed {
         *self.status.lock().unwrap() = status;
     }
 
-    /// Starts reading the device whose name or path matches `wanted`.
-    pub fn start(&self, wanted: String, waker: Waker) {
+    /// Forgets the source that was on, so nothing can be captured from it any more.
+    pub fn clear(&self) {
+        self.set_latest(None);
+        *self.fps.lock().unwrap() = None;
+        self.set_status(Status::Starting);
+    }
+
+    /// Reads whichever source is on. One that fails or is unplugged is tried again.
+    pub fn start(&self, selector: Selector, waker: Waker) {
         let feed = self.clone();
         thread::spawn(move || {
-            if let Err(error) = feed.run(&wanted, &waker) {
-                feed.set_latest(None);
-                feed.set_status(Status::Failed(error.to_string()));
-                waker();
+            loop {
+                let place = selector.current();
+                let result = match selector.source() {
+                    Some(source) => feed.run(&source, place, &selector, &waker),
+                    None => Err("no video device found. Run `touchstone setup` for help".into()),
+                };
+                if let Err(error) = result
+                    && selector.current() == place
+                {
+                    feed.clear();
+                    feed.set_status(Status::Failed(error.to_string()));
+                    waker();
+                    selector.wait_for_change(place, RETRY_EVERY);
+                }
             }
         });
     }
 
-    fn run(&self, wanted: &str, waker: &Waker) -> Result<(), Box<dyn Error>> {
-        let device = find_video_device(wanted)?;
+    /// Returns when another source is chosen.
+    fn run(
+        &self,
+        chosen: &Source,
+        place: usize,
+        selector: &Selector,
+        waker: &Waker,
+    ) -> Result<(), Box<dyn Error>> {
+        let device = chosen.video_device()?;
         let mut source = VideoSource::open(&device.path)?;
 
         *self.fps.lock().unwrap() = Some(source.fps());
@@ -99,6 +131,9 @@ impl Feed {
         loop {
             let frame = Arc::new(source.next_frame()?);
             let captured = Instant::now();
+            if selector.current() != place {
+                return Ok(());
+            }
             if self.hidden.load(Ordering::Relaxed) {
                 frames = 0;
                 since = captured;
@@ -107,7 +142,7 @@ impl Feed {
             // One damaged frame is not worth stopping for.
             let Ok(image) = frame.to_rgba() else { continue };
             let (width, height) = image.dimensions();
-            self.set_latest(Some(frame.clone()));
+            self.set_latest(Some((place, frame.clone())));
             self.tape.push(&frame, captured);
             // Rune redraws by itself when the picture changes.
             self.picture.set(width, height, image.into_raw());
@@ -116,7 +151,7 @@ impl Feed {
             let elapsed = since.elapsed();
             if elapsed >= Duration::from_secs(1) {
                 self.set_status(Status::Live {
-                    device: device.name.clone(),
+                    device: device.short_name(),
                     width,
                     height,
                     code: frame.code.clone(),
@@ -127,5 +162,25 @@ impl Feed {
                 since = Instant::now();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_frame_from_another_source_does_not_count() {
+        let feed = Feed::new();
+        let frame = Frame {
+            width: 2,
+            height: 1,
+            stride: 4,
+            code: "YUYV".into(),
+            data: vec![0; 4],
+        };
+        feed.set_latest(Some((0, Arc::new(frame))));
+        assert!(feed.latest_frame(0).is_some());
+        assert!(feed.latest_frame(1).is_none());
     }
 }

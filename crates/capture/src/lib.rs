@@ -7,9 +7,15 @@ mod audio;
 mod frame;
 #[cfg(target_os = "linux")]
 mod linux;
+mod sources;
+#[cfg(target_os = "linux")]
+mod usb;
 
-pub use audio::{AudioChunk, AudioSource, Monitor, sound_inputs};
+pub use audio::{AudioChunk, AudioSource, Monitor, SoundChoice, sound_inputs};
 pub use frame::{DecodeError, Frame, RgbImage, RgbaImage};
+pub use sources::{Source, guess_kind, sources};
+#[cfg(target_os = "linux")]
+pub use usb::{UsbDevice, usb_devices};
 
 /// One device that can deliver video, such as a webcam or a capture card.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,10 +25,22 @@ pub struct VideoDevice {
     pub path: PathBuf,
     /// A path that stays the same, so it is safe to save in the config.
     pub stable_path: Option<PathBuf>,
+    /// The USB device it belongs to, if any. Sound from the same device shares it.
+    pub usb: Option<PathBuf>,
     pub formats: Vec<VideoFormat>,
 }
 
 impl VideoDevice {
+    /// The largest size it offers in a format we can read, with its highest frame rate.
+    pub fn best_mode(&self) -> Option<&VideoMode> {
+        let readable = self.formats.iter().filter(|f| Frame::can_decode(&f.code));
+        readable.flat_map(|format| &format.modes).max_by(|a, b| {
+            let area = |m: &VideoMode| u64::from(m.width) * u64::from(m.height);
+            let fps = |m: &VideoMode| m.max_fps.unwrap_or(0.0);
+            area(a).cmp(&area(b)).then(fps(a).total_cmp(&fps(b)))
+        })
+    }
+
     /// Whether `wanted` is this device's path or part of its name.
     pub fn matches(&self, wanted: &str) -> bool {
         let wanted_path = Path::new(wanted);
@@ -157,6 +175,7 @@ mod tests {
             name: "USB3.0 HD Video Capture".into(),
             path: "/dev/video2".into(),
             stable_path: Some("/dev/v4l/by-id/usb-capture-index0".into()),
+            usb: None,
             formats: Vec::new(),
         };
         for wanted in [

@@ -2,4 +2,7 @@
 
 mod config;
 
-pub use config::{Audio, Config, ConfigError, EncoderChoice, Folders, Keys, Recording, Video};
+pub use config::{
+    Audio, Config, ConfigError, EncoderChoice, Folders, Keys, Kind, Recording, Source, Video,
+    save_sources,
+};

@@ -5,6 +5,7 @@ mod feed;
 mod news;
 mod recorder;
 mod screenshot;
+mod selector;
 mod sound;
 mod tag_box;
 mod viewer;
@@ -18,8 +19,10 @@ use news::News;
 use recorder::{Command, Progress, Recorder};
 use rune::tok::{self, type_};
 use rune::{AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, el, row, text};
+use selector::Selector;
 use sound::Sound;
 use tag_box::{TagBox, Target};
+use touchstone_capture::sources;
 use touchstone_core::{Config, Keys};
 use touchstone_library::Kind;
 use viewer_screen::ViewerScreen;
@@ -31,6 +34,7 @@ const METER_WIDTH: f32 = 160.0;
 struct Studio {
     config: Config,
     keys: Bindings,
+    selector: Selector,
     feed: Feed,
     sound: Sound,
     recorder: Recorder,
@@ -45,6 +49,7 @@ struct Studio {
 
     // What the window last showed, so it only rebuilds when something changes.
     status: Status,
+    source: usize,
     progress: Option<String>,
     meter: Meter,
     tags: Vec<String>,
@@ -110,6 +115,7 @@ impl Studio {
         let (recorder, commands) = Recorder::new();
         Ok(Self {
             keys: Bindings::new(&config.keys)?,
+            selector: Selector::new(sources(&config).map_err(|error| error.to_string())?),
             config,
             feed: Feed::new(),
             sound: Sound::default(),
@@ -120,6 +126,7 @@ impl Studio {
             viewer: None,
             tag_box: None,
             status: Status::Starting,
+            source: 0,
             progress: None,
             meter: Meter::default(),
             tags: Vec::new(),
@@ -150,16 +157,15 @@ impl Studio {
 fn setup(studio: &mut Studio, waker: Waker) {
     studio.news.set_waker(waker.clone());
     let config = studio.config.clone();
-    studio.feed.start(config.video.device.clone(), waker);
+    let selector = studio.selector.clone();
+    studio.feed.start(selector.clone(), waker);
     if let Some(commands) = studio.commands.take() {
         let (feed, sound) = (studio.feed.clone(), studio.sound.clone());
-        sound.start(
-            config.audio.device.clone(),
-            feed.tape.clone(),
-            studio.news.clone(),
-        );
+        sound.start(selector.clone(), feed.tape.clone(), studio.news.clone());
         let news = studio.news.clone();
-        studio.recorder.start(config, commands, feed, sound, news);
+        studio
+            .recorder
+            .start(config, commands, selector, feed, sound, news);
     }
 }
 
@@ -170,6 +176,10 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     let status = studio.feed.status();
     if status != studio.status {
         studio.status = status;
+        changed = true;
+    }
+    if studio.source != studio.selector.current() {
+        studio.source = studio.selector.current();
         changed = true;
     }
     let progress = studio.recorder.progress();
@@ -231,6 +241,11 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         return used;
     }
     let is = |chord: &Chord| chord.matches(event);
+    let number = (1..=9).find(|n: &u8| Chord::parse(&n.to_string()).is_ok_and(|c| is(&c)));
+    if let Some(number) = number {
+        studio.recorder.send(Command::Choose(number));
+        return true;
+    }
     if is(&studio.keys.tags) {
         let tags = studio.recorder.tags();
         studio.open_tag_box(Target::Live, &tags, tx);
@@ -247,7 +262,8 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     } else if is(&studio.keys.screenshot) {
         |studio| {
             let folder = studio.config.folders.screenshots();
-            screenshot::take(folder, &studio.feed, &studio.recorder, &studio.news);
+            let frame = studio.feed.latest_frame(studio.selector.current());
+            screenshot::take(folder, frame, &studio.recorder, &studio.news);
         }
     } else if is(&studio.keys.listen) {
         |studio| {
@@ -319,6 +335,7 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                 .w_full()
                 .padding(10.0)
                 .gap(4.0)
+                .child(source_bar(studio))
                 .child(status)
                 .child(meter(&studio.meter, theme.text_secondary))
                 .child(line(tag_box::describe(&studio.tags), theme.text))
@@ -327,6 +344,27 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                     None => line(hint, theme.text_secondary),
                 }),
         )
+}
+
+/// Every source and its number, with the one that is on lit up.
+fn source_bar(studio: &Studio) -> El {
+    let theme = tok::theme(true);
+    let mut bar = row().w_full().gap(8.0);
+    for (place, source) in studio.selector.all().iter().enumerate() {
+        let on = place == studio.source;
+        let color = if on { theme.text } else { theme.text_secondary };
+        let mut item = el()
+            .key(format!("source-{}", source.number))
+            .px(8.0)
+            .py(3.0)
+            .radius(5.0)
+            .child(line(format!("{}  {}", source.number, source.name), color));
+        if on {
+            item = item.fill(theme.control_off);
+        }
+        bar = bar.child(item);
+    }
+    bar
 }
 
 fn meter(meter: &Meter, color: Color) -> El {
@@ -424,7 +462,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Weekly Touchstone", (960.0, 740.0), Studio::new, view)
+        ..AppSpec::new("Weekly Touchstone", (960.0, 770.0), Studio::new, view)
     });
 }
 
@@ -448,7 +486,7 @@ mod tests {
         window.frame(0.0);
         let [_, _, width, height] = window.presented("preview").unwrap().0;
         assert_eq!(width, 960.0);
-        assert!(height > 460.0 && height < 630.0, "got {height}");
+        assert!(height > 430.0 && height < 630.0, "got {height}");
     }
 
     #[test]

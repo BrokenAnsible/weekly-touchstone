@@ -23,6 +23,18 @@ pub struct AudioChunk {
     pub samples: Arc<[f32]>,
 }
 
+/// Which sound input to open.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundChoice {
+    /// Whatever the system is set to use.
+    Default,
+    /// The one whose name contains this.
+    Named(String),
+    /// The one built into this USB device.
+    #[cfg(target_os = "linux")]
+    Usb(std::path::PathBuf),
+}
+
 /// An open input, already sending sound.
 pub struct AudioSource {
     pub name: String,
@@ -33,20 +45,19 @@ pub struct AudioSource {
 }
 
 impl AudioSource {
-    /// Opens the input whose name contains `wanted`, or the system's default if that
-    /// is empty.
-    pub fn open(wanted: &str) -> io::Result<Self> {
+    pub fn open(choice: &SoundChoice) -> io::Result<Self> {
         let missing = |message| io::Error::new(io::ErrorKind::NotFound, message);
-        let device = if wanted.is_empty() {
-            cpal::default_host()
+        let device = match choice {
+            SoundChoice::Default => cpal::default_host()
                 .default_input_device()
-                .ok_or_else(|| missing("no sound input found".into()))?
-        } else {
-            named_host()
-                .input_devices()
-                .map_err(other)?
-                .find(|device| name_of(device).is_some_and(|name| contains(&name, wanted)))
-                .ok_or_else(|| missing(format!("no sound input matches \"{wanted}\"")))?
+                .ok_or_else(|| missing("no sound input found".into()))?,
+            SoundChoice::Named(wanted) => {
+                find_input(|device| name_of(device).is_some_and(|name| contains(&name, wanted)))?
+                    .ok_or_else(|| missing(format!("no sound input matches \"{wanted}\"")))?
+            }
+            #[cfg(target_os = "linux")]
+            SoundChoice::Usb(usb) => find_usb_input(usb)?
+                .ok_or_else(|| missing("this device's own sound is not available".into()))?,
         };
         let supported = device.default_input_config().map_err(other)?;
         let name = name_of(&device).unwrap_or_else(|| "sound input".into());
@@ -90,6 +101,32 @@ impl AudioSource {
             Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("the sound input closed")),
         }
     }
+}
+
+fn find_input(wanted: impl Fn(&cpal::Device) -> bool) -> io::Result<Option<cpal::Device>> {
+    Ok(named_host().input_devices().map_err(other)?.find(wanted))
+}
+
+/// The sound service builds an input's id from the same name that Linux gives the USB
+/// sound card, so there is no guessing.
+#[cfg(target_os = "linux")]
+fn find_usb_input(usb: &std::path::Path) -> io::Result<Option<cpal::Device>> {
+    let Some(card) = crate::usb::sound_card_name(usb) else {
+        return Ok(None);
+    };
+    find_input(|device| {
+        let id = device.id().map(|id| id.to_string()).unwrap_or_default();
+        is_from_card(&id, &card)
+    })
+}
+
+/// Such as `alsa_input.usb-MACROSILICON_USB_Video-02.analog-stereo` for the card
+/// `usb-MACROSILICON_USB_Video-02`.
+#[cfg(target_os = "linux")]
+fn is_from_card(id: &str, card: &str) -> bool {
+    id.split_once("alsa_input.")
+        .and_then(|(_, rest)| rest.strip_prefix(card))
+        .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// The names of the connected sound inputs.
@@ -276,6 +313,16 @@ fn other(error: cpal::Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inputs_are_matched_to_their_card() {
+        let id = "pulseaudio:alsa_input.usb-MACROSILICON_USB_Video-02.analog-stereo";
+        assert!(is_from_card(id, "usb-MACROSILICON_USB_Video-02"));
+        assert!(!is_from_card(id, "usb-MACROSILICON_USB_Video-0"));
+        let speakers = "pulseaudio:alsa_output.usb-MACROSILICON_USB_Video-02.analog-stereo.monitor";
+        assert!(!is_from_card(speakers, "usb-MACROSILICON_USB_Video-02"));
+    }
 
     #[test]
     fn any_layout_becomes_stereo() {

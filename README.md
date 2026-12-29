@@ -37,8 +37,10 @@ Get everything ready:
 touchstone setup
 ```
 
-This downloads a tested copy of FFmpeg (about 350 MB once unpacked), writes a config file,
-and checks that your encoder, camera, sound and folders all work.
+This downloads a tested copy of FFmpeg (about 350 MB once unpacked), finds your capture
+devices and webcams, and checks that everything works. Pressing `Enter` at each question is
+usually right. If a device is missing, it helps you find it by unplugging it and plugging
+it back in.
 
 ![A terminal showing the checks that setup runs, all of them passing](docs/images/doctor.png)
 
@@ -60,8 +62,18 @@ touchstone-studio
 | `T` | Set tags |
 | `M` | Listen to the sound input, on or off |
 | `V` | Open the clip viewer |
+| `1` to `9` | Switch to another source |
 
 Use headphones with `M` if your sound input is a microphone, or it may squeal.
+
+### Switch between devices
+
+Each capture device or webcam is a numbered source, shown above the sound meter. Press its
+number to switch to it, and its sound comes along. You cannot switch while recording or
+clipping.
+
+A capture device uses its own sound. A webcam uses its own microphone, or your default
+sound input if it has none.
 
 ### Tag what you are playing
 
@@ -137,8 +149,11 @@ This lists every clip that has all of those tags, and where its file is.
 folders, encoder, camera and sound input. For example:
 
 ```toml
-[video]
-device = "HD Video"      # part of the device's name
+[sources.1]
+name = "Switch"
+kind = "capture"
+video = "USB3.0 HD"      # part of the device's name
+audio = ""               # empty means the sound from the same device
 
 [folders]
 recordings = "~/Clips"
@@ -157,12 +172,13 @@ Run these in a terminal as `touchstone <command>`.
 
 | Command | What it does |
 |---|---|
-| `setup` | Download FFmpeg, write a config file and run `doctor` |
+| `setup` | Download FFmpeg, find your devices and run `doctor` |
 | `doctor` | Check that everything needed is there and working |
 | `devices` | List video devices and sound inputs |
+| `report` | Print details about your computer to share when asking for help |
 | `config` | Check the config file |
 | `config init` | Write a config file |
-| `screenshot [DEVICE]` | Save one frame without opening the app |
+| `screenshot [SOURCE]` | Save one frame without opening the app |
 | `clips [TAGS]` | List clips, or only those with all of these tags |
 | `log` | Show the newest events |
 
@@ -174,8 +190,10 @@ Run `touchstone doctor` first. It tests each part by using it.
   tab that has it open.
 - **Permission denied on the camera.** Your user may need to be in the `video` group:
   `sudo usermod -aG video $USER`, then log out and back in.
-- **The wrong camera or microphone.** Run `touchstone devices`, and put part of the right name in the
-  config file.
+- **A device is missing, or it is the wrong one.** Run `touchstone setup` again. It keeps
+  the sources you have, and helps you find the rest.
+- **Still stuck?** `touchstone report` puts everything about your setup in one block of text
+  to share with whoever is helping you.
 
 ## Building it yourself
 

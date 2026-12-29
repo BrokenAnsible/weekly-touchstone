@@ -20,6 +20,7 @@ use touchstone_record::Recording;
 use crate::clips;
 use crate::feed::Feed;
 use crate::news::News;
+use crate::selector::Selector;
 use crate::sound::Sound;
 
 /// How often to check that a recording is still healthy.
@@ -29,6 +30,8 @@ const CHECK_EVERY: Duration = Duration::from_millis(500);
 pub enum Command {
     ToggleRecording(Instant),
     ToggleClip(Instant),
+    /// Switch to the source with this number.
+    Choose(u8),
     ScreenshotSaved(PathBuf, Instant),
     /// Set in the order the keys were pressed, so a clip started right after gets them.
     Tag(Target, Vec<String>),
@@ -139,6 +142,7 @@ impl Recorder {
         &self,
         config: Config,
         commands: Receiver<Command>,
+        selector: Selector,
         feed: Feed,
         sound: Sound,
         news: News,
@@ -146,10 +150,11 @@ impl Recorder {
         let (progress, sessions) = (self.progress.clone(), self.sessions.clone());
         let tags = self.tags.clone();
         thread::spawn(move || {
-            let mut worker = match Worker::new(config, feed, sound, news.clone(), progress, tags) {
-                Ok(worker) => worker,
-                Err(error) => return news.say(format!("Recording is off: {error}")),
-            };
+            let mut worker =
+                match Worker::new(config, selector, feed, sound, news.clone(), progress, tags) {
+                    Ok(worker) => worker,
+                    Err(error) => return news.say(format!("Recording is off: {error}")),
+                };
             worker.publish(&sessions);
             loop {
                 let outcome = match commands.recv_timeout(CHECK_EVERY) {
@@ -172,6 +177,7 @@ impl Recorder {
 
 struct Worker {
     config: Config,
+    selector: Selector,
     log: EventLog,
     encoder: Encoder,
     feed: Feed,
@@ -190,6 +196,7 @@ type Outcome = Result<(), Box<dyn Error>>;
 impl Worker {
     fn new(
         config: Config,
+        selector: Selector,
         feed: Feed,
         sound: Sound,
         news: News,
@@ -209,6 +216,7 @@ impl Worker {
         let clip_exports = clips::start(log_path, encoder.clone(), news.clone());
         Ok(Self {
             config,
+            selector,
             log,
             encoder,
             feed,
@@ -254,6 +262,10 @@ impl Worker {
                 number,
                 tossed,
             } => self.toss(&recording, number, tossed),
+            Command::Choose(number) => {
+                self.choose(number);
+                Ok(())
+            }
             Command::ScreenshotSaved(path, at) => {
                 let during = self.session.as_ref().zip(self.progress());
                 let during = during.map(|(s, p)| (s.id.as_str(), millis(p.started, at)));
@@ -267,12 +279,35 @@ impl Worker {
         }
     }
 
+    /// Never while capturing. Commands are handled in the order the keys were pressed,
+    /// so a switch cannot slip in just after recording starts.
+    fn choose(&mut self, number: u8) {
+        if self.session.is_some() {
+            self.news.say("Stop recording first, then switch sources");
+            return;
+        }
+        match self.selector.find(number) {
+            None => self.news.say(format!("There is no source {number}")),
+            Some(place) if place == self.selector.current() => {}
+            Some(place) => {
+                let source = &self.selector.all()[place];
+                if source.video_device().is_err() {
+                    self.news.say(format!("{} is not connected", source.name));
+                    return;
+                }
+                self.selector.select(place);
+                self.feed.clear();
+                self.sound.clear();
+            }
+        }
+    }
+
     /// Ends the recording if the camera or FFmpeg has stopped, keeping what was saved.
     fn check(&mut self) -> Outcome {
         if self.session.is_none() {
             return Ok(());
         }
-        let camera_lost = self.feed.latest_frame().is_none();
+        let camera_lost = self.feed.latest_frame(self.selector.current()).is_none();
         if camera_lost || self.feed.tape.is_broken() {
             self.stop(Instant::now())?;
         }
@@ -280,7 +315,11 @@ impl Worker {
     }
 
     fn start(&mut self, kind: Kind, at: Instant) -> Outcome {
-        let Some((frame, fps)) = self.feed.latest_frame().zip(self.feed.fps()) else {
+        let Some((frame, fps)) = self
+            .feed
+            .latest_frame(self.selector.current())
+            .zip(self.feed.fps())
+        else {
             self.news.say("Cannot record: the camera is not running");
             return Ok(());
         };

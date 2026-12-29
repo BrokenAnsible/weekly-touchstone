@@ -1,11 +1,13 @@
 //! The settings file, `config.toml`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use toml_edit::{DocumentMut, Item, Table, value};
 
 /// What `touchstone config init` writes.
 const TEMPLATE: &str = include_str!("default.toml");
@@ -13,11 +15,42 @@ const TEMPLATE: &str = include_str!("default.toml");
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Keyed by the number that chooses it, 1 to 9.
+    pub sources: BTreeMap<u8, Source>,
+    /// From before there were sources. Still read, so older files keep working.
     pub video: Video,
     pub audio: Audio,
     pub folders: Folders,
     pub recording: Recording,
     pub keys: Keys,
+}
+
+/// A picture and the sound that goes with it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Source {
+    pub name: String,
+    pub kind: Kind,
+    pub video: String,
+    pub audio: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Brings its own sound. If that is missing, a microphone would be the wrong one.
+    Capture,
+    #[default]
+    Webcam,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Capture => "capture",
+            Self::Webcam => "webcam",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -167,7 +200,23 @@ impl Config {
                 None => error.message().to_string(),
             }
         })?;
+        for (number, source) in &config.sources {
+            if !(1..=9).contains(number) {
+                return Err(format!("sources: use the numbers 1 to 9, not {number}"));
+            }
+            if source.video.is_empty() {
+                return Err(format!(
+                    "sources.{number}: say which device with video = ..."
+                ));
+            }
+        }
         let keys = config.keys.all();
+        let is_number = |key: &str| matches!(key.trim().as_bytes(), [b'1'..=b'9']);
+        if let Some((action, key)) = keys.iter().find(|(_, key)| is_number(key)) {
+            return Err(format!(
+                "keys: {action} uses \"{key}\", but numbers choose sources"
+            ));
+        }
         for (index, (action, key)) in keys.iter().enumerate() {
             if let Some((other, _)) = keys[..index].iter().find(|(_, k)| same_key(k, key)) {
                 return Err(format!("keys: {other} and {action} both use \"{key}\""));
@@ -184,6 +233,47 @@ impl Config {
         let mut file = fs::File::create_new(path)?;
         io::Write::write_all(&mut file, TEMPLATE.as_bytes())
     }
+}
+
+/// Writes `sources` into the file, leaving every other setting and comment alone.
+/// Creates the file if there is none.
+pub fn save_sources(path: &Path, sources: &BTreeMap<u8, Source>) -> Result<(), ConfigError> {
+    let read = |error| ConfigError::Read(path.into(), error);
+    let invalid = |problem: String| ConfigError::Invalid(path.into(), problem);
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Config::create(path).map_err(read)?;
+            TEMPLATE.into()
+        }
+        Err(error) => return Err(read(error)),
+    };
+    // Never write over a file with a mistake in it.
+    Config::parse(&text).map_err(invalid)?;
+
+    let mut file: DocumentMut = text.parse().map_err(|e| invalid(format!("{e}")))?;
+    // Sources replace these.
+    file.remove("video");
+    file.remove("audio");
+    file.remove("sources");
+    let mut all = Table::new();
+    all.set_implicit(true);
+    for (number, source) in sources {
+        let mut table = Table::new();
+        table["name"] = value(&source.name);
+        table["kind"] = value(source.kind.name());
+        table["video"] = value(&source.video);
+        table["audio"] = value(&source.audio);
+        all.insert(&number.to_string(), Item::Table(table));
+    }
+    file.insert("sources", Item::Table(all));
+
+    let text = file.to_string();
+    Config::parse(&text).map_err(invalid)?;
+    // Swap the new file in, so a crash cannot leave half of one.
+    let partial = path.with_extension("partial");
+    fs::write(&partial, text).map_err(read)?;
+    fs::rename(&partial, path).map_err(read)
 }
 
 fn same_key(a: &str, b: &str) -> bool {
@@ -220,6 +310,55 @@ mod tests {
         );
         let twice = Config::parse("[keys]\nclip = \"R\"").unwrap_err();
         assert_eq!(twice, "keys: record and clip both use \"R\"");
+    }
+
+    #[test]
+    fn sources_are_checked() {
+        let config = Config::parse("[sources.2]\nname = \"Switch\"\nvideo = \"HD\"").unwrap();
+        assert_eq!(config.sources[&2].kind, Kind::Webcam);
+        for (text, problem) in [
+            ("[sources.10]\nvideo = \"x\"", "1 to 9"),
+            ("[sources.1]\nname = \"x\"", "sources.1"),
+            ("[keys]\nclip = \"3\"", "numbers choose sources"),
+        ] {
+            let error = Config::parse(text).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+        }
+    }
+
+    #[test]
+    fn saving_sources_keeps_everything_else() {
+        let path = std::env::temp_dir().join(format!("touchstone-src-{}.toml", std::process::id()));
+        // The older layout, with a comment and a changed key.
+        let old = "[video]\ndevice = \"Cam\"\n[audio]\n[keys]\n# my key\nrecord = \"f5\"\n";
+        fs::write(&path, old).unwrap();
+        let source = Source {
+            name: "Switch".into(),
+            kind: Kind::Capture,
+            video: "USB \"HD\" Video".into(),
+            audio: String::new(),
+        };
+        let sources = BTreeMap::from([(1, source)]);
+        save_sources(&path, &sources).unwrap();
+        save_sources(&path, &sources).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let config = Config::load_from(&path).unwrap();
+
+        fs::write(&path, "[keys]\nrecrod = 1").unwrap();
+        let refused = save_sources(&path, &sources);
+        let untouched = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+
+        assert_eq!(
+            (&config.sources, config.keys.record.as_str()),
+            (&sources, "f5")
+        );
+        assert_eq!(config.video, Video::default());
+        assert!(
+            text.contains("# my key") && text.contains("[sources.1]"),
+            "{text}"
+        );
+        assert!(refused.is_err() && untouched.contains("recrod"));
     }
 
     #[test]

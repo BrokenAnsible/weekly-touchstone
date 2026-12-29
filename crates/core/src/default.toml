@@ -3,14 +3,16 @@
 # Every line here is optional. Delete one to go back to the default.
 # Restart the app after making changes.
 
-[video]
-# Part of the device's name, or its path. Empty means the first one found.
-# Run `touchstone devices` to see what is connected.
-device = ""
-
-[audio]
-# Part of the sound input's name. Empty means the system's default input.
-device = ""
+# Where pictures and sound come from. In the app, press a source's number to switch to it.
+# `touchstone setup` finds your devices and writes these for you. Without any, the app
+# numbers whatever is connected.
+#
+# [sources.1]
+# name = "Switch"
+# kind = "capture"        # "capture" or "webcam"
+# video = "USB3.0 HD"     # part of the device's name, or its path
+# audio = ""              # part of a sound input's name. Empty means the sound from the
+#                         # same device. A webcam without any uses your default input.
 
 [folders]
 # Empty means a `weekly-touchstone` folder inside your Videos or Pictures folder.
