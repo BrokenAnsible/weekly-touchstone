@@ -192,7 +192,23 @@ impl Studio {
             self.news.say("Could not find your Music folder");
             return;
         };
-        match MusicBox::open(&folder, self.deck.playing().volume, &self.news) {
+        let volume = self.deck.playing().volume;
+        let clip_ms = self.viewer.as_ref().map(|viewer| viewer.clip_ms());
+        let short = clip_ms.and_then(|ms| self.config.music.short_folder_for(ms));
+        if let Some(short) = short {
+            match MusicBox::open(&short, volume, &self.news) {
+                Ok(Some(music_box)) => {
+                    self.music_box = Some(music_box.called("short music"));
+                    return;
+                }
+                Ok(None) => self.news.say(format!(
+                    "No short music yet, so this is all of it. Short pieces go in {}",
+                    short.display()
+                )),
+                Err(error) => self.news.say(format!("{}: {error}", short.display())),
+            }
+        }
+        match MusicBox::open(&folder, volume, &self.news) {
             Ok(Some(music_box)) => self.music_box = Some(music_box),
             Ok(None) => self.news.say(format!(
                 "No songs yet. Put music you have the rights to use in {}",

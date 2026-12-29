@@ -28,6 +28,10 @@ encoder = "auto"
 # Put songs you have the rights to use in this folder. Empty means a `weekly-touchstone`
 # folder inside your Music folder.
 folder = ""
+# In the clip viewer, clips shorter than this many seconds choose from the short music
+# folder instead. Empty means a `clips` folder inside the music folder. 0 turns it off.
+short_folder = ""
+short_seconds = 15
 # When a song ends: "repeat" it, play the next one ("playlist"), or any other ("random").
 mode = "repeat"
 # 10, 25, 50, 75 or 100

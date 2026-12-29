@@ -98,6 +98,10 @@ the game, and it is part of everything you capture while it plays.
 - **Playlist** plays the folder in order.
 - **Random** keeps picking another song.
 
+In the clip viewer, clips under 15 seconds choose from `~/Music/weekly-touchstone/clips`
+instead, so keep short pieces there. If it is empty, you see all your music. You can change
+the folder and the length in the settings.
+
 Music is kept on a track of its own, so you can still change it in the clip viewer. If your
 source uses a microphone, wear headphones, or it will hear the music too.
 
@@ -164,6 +168,7 @@ This lists every clip that has all of those tags, and where its file is.
 | Clips taken on their own | `~/Videos/weekly-touchstone/clips/` |
 | What those clips are made from | `~/Videos/weekly-touchstone/clips/masters/` |
 | Your music | `~/Music/weekly-touchstone/` |
+| Short music for short clips | `~/Music/weekly-touchstone/clips/` |
 | Screenshots | `~/Pictures/weekly-touchstone/` |
 | Settings | `~/.config/weekly-touchstone/config.toml` |
 | History and FFmpeg | `~/.local/share/weekly-touchstone/` |

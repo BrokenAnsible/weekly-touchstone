@@ -97,6 +97,12 @@ impl ViewerScreen {
         std::mem::take(&mut self.music_wanted)
     }
 
+    /// As it is cut now, saved or not.
+    pub fn clip_ms(&self) -> i64 {
+        let span = self.viewer.item().span;
+        span.end_ms - span.start_ms
+    }
+
     pub fn use_song(&mut self, song: PathBuf, volume: u8, recorder: &Recorder, news: &News) {
         let effect = self.viewer.use_song(song, volume);
         self.carry_out(effect, recorder, news);

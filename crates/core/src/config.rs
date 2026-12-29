@@ -97,6 +97,8 @@ pub const VOLUMES: [u8; 5] = [10, 25, 50, 75, 100];
 #[serde(default, deny_unknown_fields)]
 pub struct Music {
     folder: String,
+    short_folder: String,
+    short_seconds: u32,
     pub mode: MusicMode,
     pub volume: u8,
 }
@@ -105,6 +107,8 @@ impl Default for Music {
     fn default() -> Self {
         Self {
             folder: String::new(),
+            short_folder: String::new(),
+            short_seconds: 15,
             mode: MusicMode::default(),
             volume: 25,
         }
@@ -114,6 +118,22 @@ impl Default for Music {
 impl Music {
     pub fn folder(&self) -> Option<PathBuf> {
         choose(&self.folder, dirs::audio_dir(), "Music")
+    }
+
+    /// Short pieces for short clips. Inside the music folder unless set.
+    fn short_folder(&self) -> Option<PathBuf> {
+        match self.short_folder.is_empty() {
+            true => Some(self.folder()?.join("clips")),
+            false => choose(&self.short_folder, dirs::audio_dir(), "Music"),
+        }
+    }
+
+    /// Where to look first for a clip of this length, if not in the music folder.
+    pub fn short_folder_for(&self, clip_ms: i64) -> Option<PathBuf> {
+        match clip_ms < i64::from(self.short_seconds) * 1000 {
+            true => self.short_folder(),
+            false => None,
+        }
     }
 }
 
@@ -438,6 +458,19 @@ mod tests {
             "{text}"
         );
         assert!(refused.is_err() && untouched.contains("recrod"));
+    }
+
+    #[test]
+    fn short_clips_have_their_own_music() {
+        let music = Config::parse("[music]\nfolder = \"/m\"").unwrap().music;
+        assert_eq!(music.short_folder_for(14_999), Some("/m/clips".into()));
+        assert_eq!(music.short_folder_for(15_000), None);
+        let text = "[music]\nshort_folder = \"/stings\"\nshort_seconds = 30";
+        let music = Config::parse(text).unwrap().music;
+        assert_eq!(music.short_folder_for(20_000), Some("/stings".into()));
+        // Zero turns it off.
+        let music = Config::parse("[music]\nshort_seconds = 0").unwrap().music;
+        assert_eq!(music.short_folder_for(1000), None);
     }
 
     #[test]

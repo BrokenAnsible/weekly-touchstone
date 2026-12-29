@@ -31,6 +31,7 @@ pub enum Choice {
 pub struct MusicBox {
     songs: Vec<PathBuf>,
     index: usize,
+    name: &'static str,
     lengths: Lengths,
     /// Plays a song to hear what it is. Never recorded.
     preview: Deck,
@@ -71,10 +72,17 @@ impl MusicBox {
         Ok(Some(Self {
             songs,
             index: 0,
+            name: "music",
             lengths,
             preview,
             drawn: (0, false),
         }))
+    }
+
+    /// What the list says it holds.
+    pub fn called(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
     }
 
     /// Returns whether to redraw.
@@ -127,8 +135,9 @@ impl MusicBox {
         };
         let mut list = col().w_full().gap(2.0).child(line(
             format!(
-                "Choose music, {} of {}.    J K: move    Space: {listen}    Enter: use it    \
+                "Choose {}, {} of {}.    J K: move    Space: {listen}    Enter: use it    \
                  Esc: cancel",
+                self.name,
                 self.index + 1,
                 self.songs.len()
             ),
