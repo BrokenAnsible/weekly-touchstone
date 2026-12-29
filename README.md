@@ -11,6 +11,7 @@ take a screenshot. Mark clips while you play, and they are cut for you when you 
 - **Clips at any time**, whether or not you are recording
 - **Automatic export** of every clip when a recording stops
 - **A clip viewer** for pulling a clip's start and end out into the recording around it
+- **Background music** that you can change or remove afterwards
 - **Tags** that follow everything you capture, so you can find it later
 - **Hardware encoding** on NVIDIA and AMD graphics, with a fallback that needs neither
 - **A full history** of every change, so an edited clip can always be put back
@@ -62,6 +63,10 @@ touchstone-studio
 | `T` | Set tags |
 | `M` | Listen to the sound input, on or off |
 | `V` | Open the clip viewer |
+| `B` | Choose background music, or turn it off |
+| `-` / `=` | Music volume: 10, 25, 50, 75 or 100% |
+| `N` | Next song |
+| `Shift+B` | Music mode: repeat, playlist or random |
 | `1` to `9` | Switch to another source |
 
 Use headphones with `M` if your sound input is a microphone, or it may squeal.
@@ -83,6 +88,22 @@ The app opens with no tags. Press `T`, type them with commas in between, and pre
 ![The tag line open under the live video, with a few tags typed in](docs/images/tags.png)
 
 You can change tags while recording. Each clip keeps the ones that were on when it started.
+
+### Play background music
+
+Put songs in `~/Music/weekly-touchstone`, then press `B` and choose one. You hear it over
+the game, and it is part of everything you capture while it plays.
+
+- **Repeat** plays the same song again.
+- **Playlist** plays the folder in order.
+- **Random** keeps picking another song.
+
+Music is kept on a track of its own, so you can still change it in the clip viewer. If your
+source uses a microphone, wear headphones, or it will hear the music too.
+
+**You are responsible for the music you use.** Weekly Touchstone comes with none. Only use
+music you have the rights to, because sites such as YouTube detect songs and may block your
+video or take its earnings.
 
 ### Record, and mark clips as you go
 
@@ -115,6 +136,8 @@ Pull it out to bring back what you missed, or in to tighten the clip.
 | `Tab` | Switch between the start and the end |
 | `Space` | Play or pause |
 | `J` / `K` | Next or previous clip |
+| `B` | Remove the clip's music, or choose some if it has none |
+| `-` / `=` | Music volume |
 | `U` | Undo |
 | `O` | Go back to the clip as you first marked it |
 | `Enter` | Save, and go to the next clip |
@@ -139,6 +162,8 @@ This lists every clip that has all of those tags, and where its file is.
 |---|---|
 | Recordings and their clips | `~/Videos/weekly-touchstone/<date and time>/` |
 | Clips taken on their own | `~/Videos/weekly-touchstone/clips/` |
+| What those clips are made from | `~/Videos/weekly-touchstone/clips/masters/` |
+| Your music | `~/Music/weekly-touchstone/` |
 | Screenshots | `~/Pictures/weekly-touchstone/` |
 | Settings | `~/.config/weekly-touchstone/config.toml` |
 | History and FFmpeg | `~/.local/share/weekly-touchstone/` |
@@ -146,7 +171,7 @@ This lists every clip that has all of those tags, and where its file is.
 ## Settings
 
 `setup` writes a config file with every setting explained. You can change the keys,
-folders, encoder, camera and sound input. For example:
+folders, encoder, music and sources. For example:
 
 ```toml
 [sources.1]

@@ -11,11 +11,12 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde_json::json;
 use touchstone_edit::ClipExport;
-use touchstone_library::{CLIP_JOB, is_newest};
+use touchstone_library::{CLIP_JOB, ClipMusic, is_newest};
 use touchstone_log::EventLog;
 use touchstone_log::jobs::{self, Claim};
 use touchstone_media::Encoder;
 
+use crate::clip_sound;
 use crate::news::News;
 
 const LEASE_MS: i64 = 60_000;
@@ -76,20 +77,35 @@ fn export(
 ) -> Result<bool, Box<dyn Error>> {
     let text = |key: &str| PathBuf::from(claim.payload[key].as_str().unwrap_or_default());
     let time = |key: &str| claim.payload[key].as_i64().unwrap_or(0);
-    let clip = ClipExport {
+    let music = ClipMusic::from_json(&claim.payload["music"]);
+    let separate = claim.payload["separate_tracks"].as_bool() == Some(true);
+    let mut clip = ClipExport {
         source: text("source"),
         output: text("output"),
         start_ms: time("start_ms"),
         end_ms: time("end_ms"),
+        sound: clip_sound::plan(separate, &music),
     };
 
     let job = claim.payload.clone();
     let single = job["single"].as_bool().unwrap_or(false);
-    if single && clip.output.exists() && !clip.source.exists() {
-        // Already done, and only brought back after being tossed.
-        claim.succeed(log, &json!({ "output": clip.output.to_string_lossy() }))?;
-        return Ok(true);
+    if single && !clip.source.exists() {
+        // An older single clip, of which only the finished file is left.
+        let untouched = text("untouched");
+        if !untouched.exists() && music == ClipMusic::Captured {
+            // Only brought back after being tossed.
+            claim.succeed(log, &json!({ "output": clip.output.to_string_lossy() }))?;
+            return Ok(true);
+        }
+        if !untouched.exists() {
+            // Its sound is about to change, so keep it as it was.
+            fs::create_dir_all(untouched.parent().unwrap_or(&untouched))?;
+            fs::rename(&clip.output, &untouched)?;
+        }
+        clip.source = untouched;
     }
+    // Before recordings were kept, a single clip's was only temporary.
+    let temporary = single && !separate && clip.source == text("source");
 
     let mut renew_at = now() + LEASE_MS / 2;
     let tick = || {
@@ -107,10 +123,10 @@ fn export(
     };
     match result {
         Ok(()) => {
-            if single {
+            if temporary {
                 // The clip now has everything the temporary file had.
                 fs::remove_file(&clip.source)?;
-            } else if !is_newest(log, &job)? {
+            } else if !single && !is_newest(log, &job)? {
                 // Changed or tossed while it was exporting. A newer job makes the right
                 // file, if there should be one at all.
                 fs::remove_file(&clip.output)?;

@@ -1,7 +1,9 @@
 //! The Weekly Touchstone window: a live preview with keys to capture it.
 
+mod clip_sound;
 mod clips;
 mod feed;
+mod music_box;
 mod news;
 mod recorder;
 mod screenshot;
@@ -15,6 +17,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 use feed::{Feed, Status};
+use music_box::{Choice, MusicBox};
 use news::News;
 use recorder::{Command, Progress, Recorder};
 use rune::tok::{self, type_};
@@ -25,6 +28,7 @@ use tag_box::{TagBox, Target};
 use touchstone_capture::sources;
 use touchstone_core::{Config, Keys};
 use touchstone_library::Kind;
+use touchstone_music::{Deck, Playing, title};
 use viewer_screen::ViewerScreen;
 
 const MESSAGE_SECONDS: f64 = 5.0;
@@ -37,6 +41,8 @@ struct Studio {
     selector: Selector,
     feed: Feed,
     sound: Sound,
+    /// Plays the live background music.
+    deck: Deck,
     recorder: Recorder,
     /// Taken by the recorder thread when it starts.
     commands: Option<Receiver<Command>>,
@@ -46,6 +52,8 @@ struct Studio {
     viewer: Option<ViewerScreen>,
     /// Open while tags are being typed. Other keys then only type.
     tag_box: Option<TagBox>,
+    /// Open while a song is being chosen.
+    music_box: Option<MusicBox>,
 
     // What the window last showed, so it only rebuilds when something changes.
     status: Status,
@@ -53,6 +61,7 @@ struct Studio {
     progress: Option<String>,
     meter: Meter,
     tags: Vec<String>,
+    music: Playing,
     message: Option<Message>,
 }
 
@@ -71,6 +80,11 @@ struct Bindings {
     listen: Chord,
     viewer: Chord,
     tags: Chord,
+    music: Chord,
+    music_mode: Chord,
+    next_song: Chord,
+    softer: Chord,
+    louder: Chord,
 }
 
 impl Bindings {
@@ -85,6 +99,11 @@ impl Bindings {
             listen: chord("listen", &keys.listen)?,
             viewer: chord("viewer", &keys.viewer)?,
             tags: chord("tags", &keys.tags)?,
+            music: chord("music", &keys.music)?,
+            music_mode: chord("music_mode", &keys.music_mode)?,
+            next_song: chord("next_song", &keys.next_song)?,
+            softer: chord("softer", &keys.softer)?,
+            louder: chord("louder", &keys.louder)?,
         })
     }
 }
@@ -113,11 +132,22 @@ impl Studio {
     fn with(config: Config) -> Result<Self, String> {
         let (sender, inbox) = mpsc::channel();
         let (recorder, commands) = Recorder::new();
+        let feed = Feed::new();
+        let (tape, writer) = (feed.tape.clone(), recorder.clone());
+        let deck = Deck::new(
+            config.music.folder(),
+            config.music.mode,
+            config.music.volume,
+            move |heard| tape.push_music(&heard),
+            move |happened, at| writer.send(Command::Music(happened, at)),
+        );
         Ok(Self {
             keys: Bindings::new(&config.keys)?,
             selector: Selector::new(sources(&config).map_err(|error| error.to_string())?),
             config,
-            feed: Feed::new(),
+            feed,
+            music: deck.playing(),
+            deck,
             sound: Sound::default(),
             recorder,
             commands: Some(commands),
@@ -125,6 +155,7 @@ impl Studio {
             inbox,
             viewer: None,
             tag_box: None,
+            music_box: None,
             status: Status::Starting,
             source: 0,
             progress: None,
@@ -151,6 +182,44 @@ impl Studio {
             viewer.set_tags(&tag_box.target, &tags);
         }
         self.recorder.send(Command::Tag(tag_box.target, tags));
+    }
+}
+
+impl Studio {
+    /// Asks which song to use. Shared by the live view and the clip viewer.
+    fn open_music_box(&mut self) {
+        let Some(folder) = self.config.music.folder() else {
+            self.news.say("Could not find your Music folder");
+            return;
+        };
+        match MusicBox::open(&folder, self.deck.playing().volume, &self.news) {
+            Ok(Some(music_box)) => self.music_box = Some(music_box),
+            Ok(None) => self.news.say(format!(
+                "No songs yet. Put music you have the rights to use in {}",
+                folder.display()
+            )),
+            Err(error) => self.news.say(format!("{}: {error}", folder.display())),
+        }
+    }
+
+    fn choose_song(&mut self, event: &KeyEvent) {
+        let Some(music_box) = &mut self.music_box else {
+            return;
+        };
+        let song = match music_box.on_key(event) {
+            Choice::Waiting => return,
+            Choice::Cancelled => None,
+            Choice::Song(song) => Some(song),
+        };
+        self.music_box = None;
+        match (song, &mut self.viewer) {
+            (None, _) => {}
+            (Some(song), Some(viewer)) => {
+                let volume = self.config.music.volume;
+                viewer.use_song(song, volume, &self.recorder, &self.news);
+            }
+            (Some(song), None) => self.deck.play(song),
+        }
     }
 }
 
@@ -196,6 +265,14 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
         studio.tags = tags;
         changed = true;
     }
+    let music = studio.deck.playing();
+    if music != studio.music {
+        studio.music = music;
+        changed = true;
+    }
+    if let Some(music_box) = &mut studio.music_box {
+        changed |= music_box.poll();
+    }
     let meter = Meter {
         label: describe_sound(&studio.sound),
         step: (studio.sound.level() * METER_STEPS).round() as u32,
@@ -227,8 +304,30 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     if studio.tag_box.is_some() {
         return false;
     }
+    if studio.music_box.is_some() {
+        studio.choose_song(event);
+        return true;
+    }
     if let Some(viewer) = &mut studio.viewer {
-        let used = viewer.on_key(event, &studio.recorder, &studio.news);
+        let keys = &studio.keys;
+        let music_key = [
+            (&keys.music, viewer::Key::Music),
+            (&keys.softer, viewer::Key::Softer),
+            (&keys.louder, viewer::Key::Louder),
+        ]
+        .into_iter()
+        .find(|(chord, _)| chord.matches(event));
+        let used = match music_key {
+            Some((_, key)) => {
+                viewer.press(key, &studio.recorder, &studio.news);
+                true
+            }
+            None => viewer.on_key(event, &studio.recorder, &studio.news),
+        };
+        if viewer.take_music_request() {
+            studio.open_music_box();
+            return used;
+        }
         if let Some((target, tags)) = viewer.take_tag_request() {
             studio.open_tag_box(target, &tags, tx);
             return used;
@@ -236,6 +335,7 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         if viewer.is_closed() {
             studio.viewer = None;
             studio.sound.hush(false);
+            studio.deck.hush(false);
             studio.feed.hide(false);
         }
         return used;
@@ -273,6 +373,19 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
                 false => "Not listening",
             });
         }
+    } else if is(&studio.keys.music) {
+        |studio| match studio.deck.playing().song {
+            Some(_) => studio.deck.stop(),
+            None => studio.open_music_box(),
+        }
+    } else if is(&studio.keys.music_mode) {
+        |studio| studio.deck.next_mode()
+    } else if is(&studio.keys.next_song) {
+        |studio| studio.deck.next()
+    } else if is(&studio.keys.softer) {
+        |studio| studio.deck.step_volume(false)
+    } else if is(&studio.keys.louder) {
+        |studio| studio.deck.step_volume(true)
     } else if is(&studio.keys.viewer) {
         open_viewer
     } else {
@@ -295,6 +408,7 @@ fn open_viewer(studio: &mut Studio) {
     match ViewerScreen::open(&studio.recorder.sessions(), &studio.news) {
         Some(viewer) => {
             studio.sound.hush(true);
+            studio.deck.hush(true);
             studio.feed.hide(true);
             studio.viewer = Some(viewer);
         }
@@ -306,7 +420,8 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
     let theme = tok::theme(true);
     let message = studio.message.as_ref().map(|message| message.text.as_str());
     if let Some(viewer) = &studio.viewer {
-        return viewer.view(message, studio.tag_box.as_ref());
+        let (tag_box, music_box) = (studio.tag_box.as_ref(), studio.music_box.as_ref());
+        return viewer.view(message, tag_box, music_box, &studio.config.keys);
     }
     let capturing = studio.recorder.progress().map(|progress| progress.kind);
     let status = match &studio.progress {
@@ -339,9 +454,14 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                 .child(status)
                 .child(meter(&studio.meter, theme.text_secondary))
                 .child(line(tag_box::describe(&studio.tags), theme.text))
-                .child(match &studio.tag_box {
-                    Some(tag_box) => tag_box.view(),
-                    None => line(hint, theme.text_secondary),
+                .child(line(
+                    describe_music(&studio.music, &studio.config.keys),
+                    theme.text_secondary,
+                ))
+                .child(match (&studio.tag_box, &studio.music_box) {
+                    (Some(tag_box), _) => tag_box.view(),
+                    (None, Some(music_box)) => music_box.view(),
+                    (None, None) => line(hint, theme.text_secondary),
                 }),
         )
 }
@@ -417,6 +537,7 @@ fn describe_keys(keys: &Keys, capturing: Option<Kind>) -> String {
         (&keys.screenshot, "screenshot"),
         (&keys.listen, "listen"),
         (&keys.tags, "tags"),
+        (&keys.music, "music"),
     ];
     if idle {
         hints.push((&keys.viewer, "view clips"));
@@ -426,6 +547,23 @@ fn describe_keys(keys: &Keys, capturing: Option<Kind>) -> String {
         .map(|(key, what)| format!("{}: {what}", key.to_uppercase()))
         .collect();
     hints.join("   ")
+}
+
+/// Such as `Music: theme   25%   repeat`, with the keys that change it.
+fn describe_music(music: &Playing, keys: &Keys) -> String {
+    let (volume, mode) = (music.volume, music.mode.name());
+    let key = |key: &str| key.to_uppercase();
+    match &music.song {
+        None => format!("Music off   {volume}%   {mode}"),
+        Some(song) => format!(
+            "Music: {}   {volume}%   {mode}      {} {}: volume   {}: next song   {}: mode",
+            title(song),
+            key(&keys.softer),
+            key(&keys.louder),
+            key(&keys.next_song),
+            key(&keys.music_mode)
+        ),
+    }
 }
 
 fn describe_sound(sound: &Sound) -> String {
@@ -462,7 +600,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Weekly Touchstone", (960.0, 770.0), Studio::new, view)
+        ..AppSpec::new("Weekly Touchstone", (960.0, 790.0), Studio::new, view)
     });
 }
 
@@ -486,7 +624,7 @@ mod tests {
         window.frame(0.0);
         let [_, _, width, height] = window.presented("preview").unwrap().0;
         assert_eq!(width, 960.0);
-        assert!(height > 430.0 && height < 630.0, "got {height}");
+        assert!(height > 410.0 && height < 630.0, "got {height}");
     }
 
     #[test]
@@ -532,7 +670,7 @@ mod tests {
         let hints = describe_keys(&keys, Some(Kind::Recording));
         assert_eq!(
             hints,
-            "CTRL+SHIFT+R: stop   C: start or stop a clip   S: screenshot   M: listen   T: tags"
+            "CTRL+SHIFT+R: stop   C: start or stop a clip   S: screenshot   M: listen   T: tags   B: music"
         );
 
         keys.clip = "ctrl+nonsense".into();

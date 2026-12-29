@@ -1,6 +1,13 @@
 //! Finding, installing and running FFmpeg.
 
+mod decoder;
 pub mod install;
+mod sound;
+
+pub use decoder::{Decoder, samples};
+pub use sound::{
+    Part, SoundArgs, SoundPlan, audio_tracks, music_gain, song_decoder, song_length_ms,
+};
 
 use std::fs;
 use std::io::{self, Read};

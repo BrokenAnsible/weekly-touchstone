@@ -91,7 +91,8 @@ fn setup() -> Outcome {
     let sources = find::run(&config, &mut Terminal::new())?;
     save_sources(&path, &sources)?;
     println!("\nWrote {}", path.display());
-    if !sources.is_empty() {
+    // With one source there is nothing to switch to.
+    if sources.len() > 1 {
         let keys: Vec<String> = sources
             .iter()
             .map(|(number, source)| format!("{number} for {}", source.name))

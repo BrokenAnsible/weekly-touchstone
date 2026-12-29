@@ -68,6 +68,7 @@ Each part is its own library, and the two apps on top are thin.
 | `crates/capture` | Video and sound in, and live listening |
 | `crates/record` | Recording and screenshots |
 | `crates/play` | Playback for the clip viewer |
+| `crates/music` | Background music |
 | `crates/edit` | Cutting clips out of recordings |
 | `crates/media` | Finding, installing and running FFmpeg |
 | `crates/log` | The event log and background jobs |

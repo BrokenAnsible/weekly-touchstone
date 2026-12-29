@@ -2,15 +2,20 @@
 //!
 //! This file only decides what should happen. The window carries it out.
 
-use touchstone_library::{Kind, Session, Span};
+use std::path::PathBuf;
+
+use touchstone_library::{ClipMusic, Kind, Session, Span};
+use touchstone_music::{step_volume, title};
 use touchstone_play::Loop;
 
+use crate::clip_sound;
 use crate::tag_box::Target;
 
 /// How much recording to show on each side of a clip.
 const GRACE_MS: i64 = 10_000;
 const STEP_MS: f64 = 500.0;
 const SHORTEST_MS: i64 = 200;
+const TOSSED: &str = "This clip is tossed. X brings it back";
 /// When playing from the end being moved, start this far before it.
 const RUN_UP_MS: i64 = 1500;
 
@@ -33,6 +38,10 @@ pub enum Key {
     Toss,
     TagClip,
     TagRecording,
+    /// Take music away, or choose some.
+    Music,
+    Softer,
+    Louder,
     Undo,
     Original,
     Save,
@@ -51,10 +60,15 @@ pub enum Effect {
     Nothing,
     Show(Shot),
     Pause,
-    Trim {
+    /// The sound changed, and the picture did not.
+    Refresh(Loop),
+    /// Ask which song to use.
+    ChooseMusic,
+    Save {
         recording: String,
         number: usize,
-        span: Span,
+        span: Option<Span>,
+        music: Option<ClipMusic>,
         /// The clip to show next.
         then: Shot,
     },
@@ -69,18 +83,26 @@ pub enum Effect {
     Close,
 }
 
+/// Everything about a clip that can be edited.
+#[derive(Debug, Clone, PartialEq)]
+struct Edit {
+    span: Span,
+    music: ClipMusic,
+}
+
 #[derive(Debug, Clone)]
 pub struct Item {
     session: Session,
     pub number: usize,
     original: Span,
-    saved: Span,
+    saved: Edit,
     pub span: Span,
+    music: ClipMusic,
     pub tossed: bool,
     pub tags: Vec<String>,
     /// The part of the recording on show.
     pub view: Span,
-    undo: Vec<Span>,
+    undo: Vec<Edit>,
 }
 
 pub struct Viewer {
@@ -163,15 +185,38 @@ impl Viewer {
                 };
                 Effect::Tag(target, item.tags.clone())
             }
+            Key::Music if self.item().tossed => Effect::Say(TOSSED),
+            Key::Music => match self.item().heard() {
+                Some(_) => self.change_music(ClipMusic::None),
+                None => Effect::ChooseMusic,
+            },
+            Key::Softer | Key::Louder => match self.item().heard() {
+                Some((_, volume)) => {
+                    let next = step_volume(volume, key == Key::Louder);
+                    match next == volume {
+                        true => Effect::Nothing,
+                        false => self.change_music(self.item().music.at(next)),
+                    }
+                }
+                None => Effect::Say("This clip has no music. B adds some"),
+            },
             Key::Undo => match self.items[self.index].undo.pop() {
-                Some(span) => {
-                    self.items[self.index].set(span);
-                    Effect::Show(self.shot())
+                Some(before) => {
+                    let moved = before.span != self.item().span;
+                    let item = &mut self.items[self.index];
+                    item.music = before.music;
+                    item.set(before.span);
+                    self.show_change(moved)
                 }
                 None => Effect::Say("Nothing to undo. O goes back to the original clip"),
             },
+            Key::Original if self.item().tossed => Effect::Say(TOSSED),
             Key::Original => {
-                let original = self.item().original;
+                let item = self.item();
+                let original = Edit {
+                    span: item.original,
+                    music: ClipMusic::Captured,
+                };
                 self.change(original)
             }
             Key::Save => self.save(),
@@ -232,23 +277,47 @@ impl Viewer {
                     .min(item.session.duration_ms);
             }
         }
-        self.change(span)
-    }
-
-    fn change(&mut self, span: Span) -> Effect {
-        let item = &mut self.items[self.index];
-        if item.session.kind == Kind::Single {
+        if item.is_single() {
             return Effect::Say("This clip was taken on its own, so there is no more to show");
         }
         if item.tossed {
-            return Effect::Say("This clip is tossed. X brings it back");
+            return Effect::Say(TOSSED);
         }
-        if span == item.span {
+        let music = item.music.clone();
+        self.change(Edit { span, music })
+    }
+
+    /// Uses a song that was just chosen, at this volume.
+    pub fn use_song(&mut self, song: PathBuf, volume: u8) -> Effect {
+        self.change_music(ClipMusic::Song { song, volume })
+    }
+
+    fn change_music(&mut self, music: ClipMusic) -> Effect {
+        if self.item().tossed {
+            return Effect::Say(TOSSED);
+        }
+        let span = self.item().span;
+        self.change(Edit { span, music })
+    }
+
+    fn change(&mut self, edit: Edit) -> Effect {
+        let item = &mut self.items[self.index];
+        let before = item.edit();
+        if edit == before {
             return Effect::Nothing;
         }
-        item.undo.push(item.span);
-        item.set(span);
-        Effect::Show(self.shot())
+        let moved = edit.span != before.span;
+        item.undo.push(before);
+        item.music = edit.music;
+        item.set(edit.span);
+        self.show_change(moved)
+    }
+
+    fn show_change(&self, moved: bool) -> Effect {
+        match moved {
+            true => Effect::Show(self.shot()),
+            false => Effect::Refresh(self.item().play_from(self.item().span.start_ms)),
+        }
     }
 
     fn go(&mut self, by: isize) -> Effect {
@@ -270,17 +339,19 @@ impl Viewer {
             return self.go(1);
         }
         let item = &mut self.items[self.index];
-        item.saved = item.span;
+        let now = item.edit();
+        let before = std::mem::replace(&mut item.saved, now.clone());
         item.undo.clear();
-        let (recording, number, span) = (item.session.id.clone(), item.number, item.span);
+        let (recording, number) = (item.session.id.clone(), item.number);
         if self.index + 1 < self.items.len() {
             self.index += 1;
             self.edge = Edge::Start;
         }
-        Effect::Trim {
+        Effect::Save {
             recording,
             number,
-            span,
+            span: (now.span != before.span).then_some(now.span),
+            music: (now.music != before.music).then_some(now.music),
             then: self.shot(),
         }
     }
@@ -293,8 +364,12 @@ impl Item {
             session: session.clone(),
             number,
             original: clip.original,
-            saved: clip.span,
+            saved: Edit {
+                span: clip.span,
+                music: clip.music.clone(),
+            },
             span: clip.span,
+            music: clip.music.clone(),
             tossed: clip.tossed,
             tags: clip.tags.clone(),
             view: clip.span,
@@ -305,7 +380,25 @@ impl Item {
     }
 
     pub fn is_changed(&self) -> bool {
-        self.span != self.saved
+        self.edit() != self.saved
+    }
+
+    fn edit(&self) -> Edit {
+        Edit {
+            span: self.span,
+            music: self.music.clone(),
+        }
+    }
+
+    /// The song that can be heard in it, and its volume.
+    fn heard(&self) -> Option<(PathBuf, u8)> {
+        self.music.heard(&self.session.music, self.span)
+    }
+
+    /// Such as `theme   25%`.
+    pub fn describe_music(&self) -> Option<String> {
+        let (song, volume) = self.heard()?;
+        Some(format!("{}   {volume}%", title(&song)))
     }
 
     /// How far each end has moved from where it was marked, in milliseconds.
@@ -350,13 +443,23 @@ impl Item {
     }
 
     fn play_from(&self, from_ms: i64) -> Loop {
-        let video = match (self.session.kind, self.tossed) {
-            (Kind::Recording, _) => self.session.video.clone(),
-            (Kind::Single, false) => self.session.clip_file(self.number),
-            (Kind::Single, true) => self.session.tossed_file(),
+        let session = &self.session;
+        let finished = match self.tossed {
+            true => session.tossed_file(),
+            false => session.clip_file(self.number),
+        };
+        // An older single clip only has its finished file, or the one from before its
+        // music changed.
+        let video = match session.kind {
+            Kind::Recording => session.video.clone(),
+            Kind::Single => [session.video.clone(), session.untouched_file()]
+                .into_iter()
+                .find(|file| file.exists())
+                .unwrap_or(finished),
         };
         Loop {
             video,
+            sound: clip_sound::plan(session.separate, &self.music),
             fps: self.session.fps,
             from_ms,
             start_ms: self.span.start_ms,
@@ -476,7 +579,9 @@ mod tests {
         viewer.press(Key::Undo);
         assert_eq!(viewer.item().span, span(4500, 8000));
         let effect = viewer.press(Key::Save);
-        assert!(matches!(effect, Effect::Trim { number: 1, span: s, .. } if s == span(4500, 8000)));
+        assert!(
+            matches!(effect, Effect::Save { number: 1, span: Some(s), music: None, .. } if s == span(4500, 8000))
+        );
         // Saving moves on to the next clip.
         assert_eq!(viewer.place(), (3, 3));
 
@@ -484,6 +589,56 @@ mod tests {
         assert!(!viewer.item().is_changed());
         viewer.press(Key::Original);
         assert_eq!(viewer.item().span, span(5000, 8000));
+        assert!(viewer.item().is_changed());
+    }
+
+    #[test]
+    fn music_is_removed_undone_and_chosen_again() {
+        let mut viewer = viewer();
+        // Nothing was playing during this clip.
+        assert_eq!(viewer.item().describe_music(), None);
+        assert_eq!(viewer.press(Key::Music), Effect::ChooseMusic);
+        assert!(matches!(viewer.press(Key::Louder), Effect::Say(_)));
+        let added = viewer.use_song("/m/boss.mp3".into(), 25);
+        assert!(matches!(added, Effect::Refresh(_)));
+        viewer.press(Key::Louder);
+        assert_eq!(
+            viewer.item().describe_music().as_deref(),
+            Some("boss   50%")
+        );
+
+        // B takes it away. Pressing it again asks, and only undo brings it back.
+        viewer.press(Key::Music);
+        assert_eq!(viewer.item().describe_music(), None);
+        assert_eq!(viewer.press(Key::Music), Effect::ChooseMusic);
+        viewer.press(Key::Undo);
+        assert_eq!(
+            viewer.item().describe_music().as_deref(),
+            Some("boss   50%")
+        );
+
+        let saved = viewer.press(Key::Save);
+        assert!(matches!(
+            saved,
+            Effect::Save {
+                span: None,
+                music: Some(_),
+                ..
+            }
+        ));
+        viewer.press(Key::Previous);
+        viewer.press(Key::Original);
+        assert_eq!(viewer.item().describe_music(), None);
+        assert!(viewer.item().is_changed());
+    }
+
+    #[test]
+    fn a_single_clip_can_have_music_but_not_move() {
+        let mut viewer = viewer();
+        viewer.press(Key::Previous);
+        assert!(viewer.item().is_single());
+        assert_eq!(viewer.press(Key::Music), Effect::ChooseMusic);
+        viewer.use_song("/m/boss.mp3".into(), 25);
         assert!(viewer.item().is_changed());
     }
 

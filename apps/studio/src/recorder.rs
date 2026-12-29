@@ -10,11 +10,15 @@ use std::time::{Duration, Instant};
 
 use crate::tag_box::Target;
 use jiff::ZonedDateTime;
+use serde_json::{Value, json};
 use touchstone_capture::{AudioChunk, Frame};
 use touchstone_core::{Config, EncoderChoice};
-use touchstone_library::{Kind, Session, Span, default_log_path, log_screenshot, reuse_spelling};
+use touchstone_library::{
+    Activity, ClipMusic, Kind, Session, Span, default_log_path, log_screenshot, reuse_spelling,
+};
 use touchstone_log::EventLog;
 use touchstone_media::{Encoder, video_duration_ms};
+use touchstone_music::{Happened, Heard};
 use touchstone_record::Recording;
 
 use crate::clips;
@@ -35,10 +39,14 @@ pub enum Command {
     ScreenshotSaved(PathBuf, Instant),
     /// Set in the order the keys were pressed, so a clip started right after gets them.
     Tag(Target, Vec<String>),
-    Trim {
+    /// Something changed in the live music, at this moment.
+    Music(Happened, Instant),
+    /// Whatever changed about a clip.
+    Edit {
         recording: String,
         number: usize,
-        span: Span,
+        span: Option<Span>,
+        music: Option<ClipMusic>,
     },
     Toss {
         recording: String,
@@ -82,6 +90,14 @@ impl Tape {
             && rolling.sound_rate == Some(rate)
         {
             rolling.recording.push_sound(chunk);
+        }
+    }
+
+    /// Adds music if recording.
+    pub fn push_music(&self, heard: &Heard<'_>) {
+        if let Some(rolling) = &*self.0.lock().unwrap() {
+            let recording = &rolling.recording;
+            recording.push_music(heard.at, heard.samples, heard.gain);
         }
     }
 
@@ -175,6 +191,13 @@ impl Recorder {
     }
 }
 
+/// The music that is on right now.
+struct LiveMusic {
+    song: PathBuf,
+    volume: u8,
+    since: Instant,
+}
+
 struct Worker {
     config: Config,
     selector: Selector,
@@ -186,6 +209,8 @@ struct Worker {
     progress: Arc<Mutex<Option<Progress>>>,
     tags: Arc<Mutex<Vec<String>>>,
     session: Option<Session>,
+    music: Option<LiveMusic>,
+    activity: Activity,
     clip_exports: Sender<()>,
     /// Held for as long as the app runs, so two windows cannot share the log.
     _lock: File,
@@ -213,6 +238,8 @@ impl Worker {
         let log = EventLog::open(&log_path)?;
         let encoder = choose_encoder(config.recording.encoder)?;
         recover(&log, &news)?;
+        let details = json!({ "version": env!("CARGO_PKG_VERSION") });
+        let activity = Activity::open(&log, &new_id(), &details)?;
         let clip_exports = clips::start(log_path, encoder.clone(), news.clone());
         Ok(Self {
             config,
@@ -225,6 +252,8 @@ impl Worker {
             progress,
             tags,
             session: None,
+            music: None,
+            activity,
             clip_exports,
             _lock: lock,
         })
@@ -247,13 +276,20 @@ impl Worker {
                 Some(Kind::Single) => self.stop(at),
             },
             Command::Tag(target, tags) => self.tag(target, tags),
-            Command::Trim {
+            Command::Music(happened, at) => self.note_music(happened, at),
+            Command::Edit {
                 recording,
                 number,
                 span,
+                music,
             } => {
                 let mut session = self.find(&recording)?;
-                session.trim(&self.log, number, span)?;
+                if let Some(span) = span {
+                    session.trim(&self.log, number, span)?;
+                }
+                if let Some(music) = music {
+                    session.set_clip_music(&self.log, number, &music)?;
+                }
                 self.export(&session)?;
                 Ok(())
             }
@@ -262,10 +298,7 @@ impl Worker {
                 number,
                 tossed,
             } => self.toss(&recording, number, tossed),
-            Command::Choose(number) => {
-                self.choose(number);
-                Ok(())
-            }
+            Command::Choose(number) => self.choose(number),
             Command::ScreenshotSaved(path, at) => {
                 let during = self.session.as_ref().zip(self.progress());
                 let during = during.map(|(s, p)| (s.id.as_str(), millis(p.started, at)));
@@ -281,10 +314,10 @@ impl Worker {
 
     /// Never while capturing. Commands are handled in the order the keys were pressed,
     /// so a switch cannot slip in just after recording starts.
-    fn choose(&mut self, number: u8) {
+    fn choose(&mut self, number: u8) -> Outcome {
         if self.session.is_some() {
             self.news.say("Stop recording first, then switch sources");
-            return;
+            return Ok(());
         }
         match self.selector.find(number) {
             None => self.news.say(format!("There is no source {number}")),
@@ -293,12 +326,63 @@ impl Worker {
                 let source = &self.selector.all()[place];
                 if source.video_device().is_err() {
                     self.news.say(format!("{} is not connected", source.name));
-                    return;
+                    return Ok(());
                 }
+                let details = json!({ "number": source.number, "name": source.name });
+                self.activity.note(&self.log, "source.chosen", &details)?;
                 self.selector.select(place);
                 self.feed.clear();
                 self.sound.clear();
             }
+        }
+        Ok(())
+    }
+
+    /// Writes down a change in the live music. If something is being recorded, it is part
+    /// of that recording's story too.
+    fn note_music(&mut self, happened: Happened, at: Instant) -> Outcome {
+        let (kind, mut details) = match happened {
+            Happened::Started { song, volume } => {
+                self.music = Some(LiveMusic {
+                    song,
+                    volume,
+                    since: at,
+                });
+                ("music.started", self.music_details(at))
+            }
+            Happened::Volume(volume) => {
+                if let Some(music) = &mut self.music {
+                    music.volume = volume;
+                }
+                ("music.volume", json!({ "volume": volume }))
+            }
+            Happened::Mode(mode) => ("music.mode", json!({ "mode": mode.name() })),
+            Happened::Stopped => {
+                self.music = None;
+                ("music.stopped", json!({}))
+            }
+            Happened::Failed(problem) => {
+                self.news.say(problem);
+                return Ok(());
+            }
+        };
+        self.activity.note(&self.log, kind, &details)?;
+        let started = self.progress().map(|progress| progress.started);
+        if let Some((session, started)) = self.session.as_mut().zip(started) {
+            details["at_ms"] = millis(started, at).into();
+            session.note_music(&self.log, kind, details)?;
+        }
+        Ok(())
+    }
+
+    fn music_details(&self, at: Instant) -> Value {
+        match &self.music {
+            Some(music) => json!({
+                "song": music.song.to_string_lossy(),
+                "volume": music.volume,
+                "song_at_ms": millis(music.since, at),
+            }),
+            None => json!({}),
         }
     }
 
@@ -323,9 +407,7 @@ impl Worker {
             self.news.say("Cannot record: the camera is not running");
             return Ok(());
         };
-        let id = ZonedDateTime::now()
-            .strftime("%Y-%m-%d_%H-%M-%S-%3f")
-            .to_string();
+        let id = new_id();
         let folder = self
             .config
             .folders
@@ -333,7 +415,7 @@ impl Worker {
             .ok_or("could not find your Videos folder")?;
         let video = match kind {
             Kind::Recording => folder.join(&id).join("recording.mkv"),
-            Kind::Single => folder.join("clips").join(format!("{id}.recording.mkv")),
+            Kind::Single => Session::single_video(&folder.join("clips"), &id),
         };
         fs::create_dir_all(video.parent().unwrap_or(&folder))?;
 
@@ -348,6 +430,13 @@ impl Worker {
             fps,
             &self.current_tags(),
         )?);
+        if self.music.is_some() {
+            let mut details = self.music_details(at);
+            details["at_ms"] = 0.into();
+            if let Some(session) = &mut self.session {
+                session.note_music(&self.log, "music.started", details)?;
+            }
+        }
         self.feed.tape.insert(Rolling {
             recording,
             sound_rate,
@@ -424,6 +513,8 @@ impl Worker {
                 if let Some(session) = &mut self.session {
                     session.add_tags(&self.log, &tags)?;
                 }
+                let details = json!({ "tags": tags });
+                self.activity.note(&self.log, "tags.set", &details)?;
                 *self.tags.lock().unwrap() = tags;
             }
             Target::Clip { recording, number } => {
@@ -487,6 +578,13 @@ impl Worker {
     fn set_progress(&self, progress: Option<Progress>) {
         *self.progress.lock().unwrap() = progress;
     }
+}
+
+/// The local time, which also keeps folders in order.
+fn new_id() -> String {
+    ZonedDateTime::now()
+        .strftime("%Y-%m-%d_%H-%M-%S-%3f")
+        .to_string()
 }
 
 fn ignore_missing(result: std::io::Result<()>) -> std::io::Result<()> {

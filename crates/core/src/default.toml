@@ -24,6 +24,15 @@ screenshots = ""
 # "auto" picks the best one that works. Or choose "nvenc", "vaapi" or "x264".
 encoder = "auto"
 
+[music]
+# Put songs you have the rights to use in this folder. Empty means a `weekly-touchstone`
+# folder inside your Music folder.
+folder = ""
+# When a song ends: "repeat" it, play the next one ("playlist"), or any other ("random").
+mode = "repeat"
+# 10, 25, 50, 75 or 100
+volume = 25
+
 [keys]
 # A single key such as "r", or a combination such as "ctrl+shift+r".
 record = "r"
@@ -32,3 +41,8 @@ screenshot = "s"
 listen = "m"
 viewer = "v"
 tags = "t"
+music = "b"
+music_mode = "shift+b"
+next_song = "n"
+softer = "-"
+louder = "="

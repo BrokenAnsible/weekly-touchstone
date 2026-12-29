@@ -15,8 +15,23 @@ use touchstone_media::{Encoder, Running, ffmpeg};
 
 use crate::timeline::Timeline;
 
-/// About a second of video, to ride out short stalls.
-const QUEUE_FRAMES: usize = 60;
+/// A few seconds of video, to ride out short stalls.
+const QUEUE_FRAMES: usize = 180;
+const MUSIC_RATE: u32 = 48_000;
+/// How far behind to stay before filling a gap with silence. A real input may only be
+/// late. Where nothing is expected there is no reason to wait.
+const INPUT_PATIENCE: f64 = 1.0;
+const NO_INPUT_PATIENCE: f64 = 0.15;
+
+/// Three tracks: what was heard, then the game and the music apart, so that music can
+/// still be changed or taken out later.
+///
+/// The music comes in as four channels: at full level, and at the volume it was heard.
+const TRACKS: &str = "[1:a]aresample=48000,asplit=2[game][apart];\
+     [2:a]asplit=2[m1][m2];[m1]pan=stereo|c0=c0|c1=c1[full];\
+     [m2]pan=stereo|c0=c2|c1=c3[heard];\
+     [game][heard]amix=inputs=2:duration=longest:normalize=0,\
+     alimiter=limit=0.97:level=0:latency=1[mix]";
 
 enum Message {
     /// A frame, and how long after the start it was captured.
@@ -28,9 +43,11 @@ pub struct Recording {
     started: Instant,
     frames: SyncSender<Message>,
     video: JoinHandle<io::Result<()>>,
-    sound: Option<Sound>,
+    sound: Sound,
+    music: Sound,
 }
 
+/// One stream of sound on its way to FFmpeg.
 struct Sound {
     chunks: Sender<SoundMessage>,
     writer: JoinHandle<io::Result<()>>,
@@ -43,7 +60,7 @@ enum SoundMessage {
 
 impl Recording {
     /// Starts recording frames that look like `sample` to an MKV file, along with sound
-    /// at `sound_rate` samples per second if there is any.
+    /// at `sound_rate` samples per second if there is any. Music can come and go.
     pub fn start(
         path: &Path,
         started: Instant,
@@ -88,23 +105,35 @@ impl Recording {
             .args(input)
             .args(["-i", "pipe:0"]);
 
-        // FFmpeg has one stdin, which the video uses, so sound goes over a connection
-        // that never leaves this computer.
-        let sound_input = match sound_rate {
-            Some(rate) => {
-                let listener = TcpListener::bind("127.0.0.1:0")?;
-                command
-                    .args(["-probesize", "32"])
-                    .args(["-f", "f32le", "-ar", &rate.to_string()])
-                    .args(["-ch_layout", "stereo"])
-                    .args(["-i", &format!("tcp://{}", listener.local_addr()?)])
-                    // Lossless, and unlike AAC it adds no silence at the start, which
-                    // would put clip marks slightly off.
-                    .args(["-map", "0:v", "-map", "1:a", "-c:a", "flac"]);
-                Some((listener, rate))
-            }
-            None => None,
-        };
+        // FFmpeg has one stdin, which the video uses, so sound goes over connections that
+        // never leave this computer.
+        let mut listeners = Vec::new();
+        let rate = sound_rate.unwrap_or(MUSIC_RATE);
+        for (rate, layout) in [(rate, "stereo"), (MUSIC_RATE, "4.0")] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            command
+                .args(["-probesize", "32"])
+                .args(["-f", "f32le", "-ar", &rate.to_string()])
+                .args(["-ch_layout", layout])
+                .args(["-i", &format!("tcp://{}", listener.local_addr()?)]);
+            listeners.push(listener);
+        }
+        command
+            .args(["-filter_complex", TRACKS, "-map", "0:v"])
+            .args(["-map", "[mix]", "-map", "[apart]", "-map", "[full]"])
+            // Lossless, and unlike AAC it adds no silence at the start, which would put
+            // clip marks slightly off.
+            .args([
+                "-c:a",
+                "flac",
+                "-disposition:a",
+                "0",
+                "-disposition:a:0",
+                "default",
+            ])
+            .args(["-metadata:s:a:0", "title=Everything"])
+            .args(["-metadata:s:a:1", "title=Game"])
+            .args(["-metadata:s:a:2", "title=Music"]);
         command
             // A keyframe every second makes the recording quick to jump around in.
             .args(encoder.output_args(&filter, fps.round().max(1.0) as u32))
@@ -115,15 +144,15 @@ impl Recording {
         let stdin = running.child.stdin.take().expect("stdin was piped");
         let ended = Arc::new(AtomicBool::new(false));
 
-        let sound = sound_input.map(|(listener, rate)| {
-            let (chunks, receiver) = mpsc::channel();
-            let ended = ended.clone();
-            let writer = thread::spawn(move || {
-                let connection = accept(&listener, &ended)?;
-                write_sound(connection, &receiver, started, rate)
-            });
-            Sound { chunks, writer }
-        });
+        let patience = match sound_rate {
+            Some(_) => INPUT_PATIENCE,
+            None => NO_INPUT_PATIENCE,
+        };
+        let music_listener = listeners.pop().expect("there are two");
+        let sound = listeners.pop().expect("there are two");
+        let sound = Sound::start(sound, &ended, started, Timeline::new(rate, 2), patience);
+        let music = Timeline::new(MUSIC_RATE, 4);
+        let music = Sound::start(music_listener, &ended, started, music, NO_INPUT_PATIENCE);
         let (frames, receiver) = mpsc::sync_channel(QUEUE_FRAMES);
         let video = thread::spawn(move || {
             let written = write_frames(stdin, &receiver, fps);
@@ -137,6 +166,7 @@ impl Recording {
             frames,
             video,
             sound,
+            music,
         })
     }
 
@@ -152,11 +182,19 @@ impl Recording {
             .try_send(Message::Frame(frame, self.since_start(captured)));
     }
 
-    /// Adds sound. Ignored if the recording has none.
+    /// Adds sound from the input.
     pub fn push_sound(&self, chunk: AudioChunk) {
-        if let Some(sound) = &self.sound {
-            let _ = sound.chunks.send(SoundMessage::Chunk(chunk));
-        }
+        self.sound.push(chunk);
+    }
+
+    /// Adds music, at full level in 48 kHz stereo, that was heard at `gain`.
+    pub fn push_music(&self, captured: Instant, samples: &[f32], gain: f32) {
+        let pairs = samples.as_chunks::<2>().0.iter();
+        let samples = pairs.flat_map(|[l, r]| [*l, *r, l * gain, r * gain]);
+        self.music.push(AudioChunk {
+            captured,
+            samples: samples.collect(),
+        });
     }
 
     /// Whether FFmpeg has given up, for example because the disk is full.
@@ -168,21 +206,48 @@ impl Recording {
     /// Finishes the file, making it last exactly until `at`.
     pub fn stop(self, at: Instant) -> io::Result<()> {
         let length = self.since_start(at);
-        // The sound has to end first, because FFmpeg waits for both.
-        let sound = self.sound.map(|sound| {
-            let _ = sound.chunks.send(SoundMessage::Stop(at));
-            sound.writer
-        });
+        // The sound has to end first, because FFmpeg waits for all of it.
+        let writers = [self.sound, self.music].map(|sound| sound.stop(at));
         // If this fails the writer has already ended, and says why below.
         let _ = self.frames.send(Message::Stop(length));
         drop(self.frames);
-        let video = join(self.video);
+        let mut result = join(self.video);
         // A video problem explains a sound problem, so it goes first.
-        video.and(sound.map_or(Ok(()), join))
+        for writer in writers {
+            result = result.and(join(writer));
+        }
+        result
     }
 
     fn since_start(&self, at: Instant) -> Duration {
         at.saturating_duration_since(self.started)
+    }
+}
+
+impl Sound {
+    fn start(
+        listener: TcpListener,
+        ended: &Arc<AtomicBool>,
+        started: Instant,
+        timeline: Timeline,
+        patience: f64,
+    ) -> Self {
+        let (chunks, receiver) = mpsc::channel();
+        let ended = ended.clone();
+        let writer = thread::spawn(move || {
+            let connection = accept(&listener, &ended)?;
+            write_sound(connection, &receiver, started, timeline, patience)
+        });
+        Self { chunks, writer }
+    }
+
+    fn push(&self, chunk: AudioChunk) {
+        let _ = self.chunks.send(SoundMessage::Chunk(chunk));
+    }
+
+    fn stop(self, at: Instant) -> JoinHandle<io::Result<()>> {
+        let _ = self.chunks.send(SoundMessage::Stop(at));
+        self.writer
     }
 }
 
@@ -214,13 +279,13 @@ fn write_sound(
     mut out: impl Write,
     chunks: &Receiver<SoundMessage>,
     started: Instant,
-    rate: u32,
+    mut timeline: Timeline,
+    patience: f64,
 ) -> io::Result<()> {
-    let mut timeline = Timeline::new(rate);
     let mut samples = Vec::new();
     loop {
         samples.clear();
-        let message = chunks.recv_timeout(Duration::from_millis(200));
+        let message = chunks.recv_timeout(Duration::from_millis(50));
         let done = match message {
             Ok(SoundMessage::Chunk(chunk)) => {
                 timeline.place(
@@ -233,7 +298,7 @@ fn write_sound(
             // FFmpeg holds the video back until it has matching sound. If the input was
             // unplugged, silence keeps things moving. Stay behind, in case it is only late.
             Err(RecvTimeoutError::Timeout) => {
-                timeline.pad_to(seconds(started, Instant::now()) - 1.0, &mut samples);
+                timeline.pad_to(seconds(started, Instant::now()) - patience, &mut samples);
                 false
             }
             Ok(SoundMessage::Stop(at)) => {
@@ -382,6 +447,67 @@ mod tests {
         let length = video_duration_ms(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!((length - 2000).abs() <= 34, "got {length} ms");
+    }
+
+    /// The loudest sample of one track, in hundredths, for each quarter second.
+    fn levels(path: &Path, track: usize) -> Vec<u32> {
+        let output = std::process::Command::new(touchstone_media::tool("ffmpeg"))
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-map", &format!("0:a:{track}"), "-f", "f32le", "-ac", "2"])
+            .args(["-ar", "48000", "-"])
+            .output()
+            .unwrap();
+        touchstone_media::samples(output.stdout)
+            .as_chunks::<24_000>()
+            .0
+            .iter()
+            .map(|part| (part.iter().fold(0.0_f32, |m, s| m.max(s.abs())) * 100.0).round() as u32)
+            .collect()
+    }
+
+    #[test]
+    fn music_is_heard_but_kept_apart() {
+        let path = std::env::temp_dir().join(format!("touchstone-bgm-{}.mkv", std::process::id()));
+        let picture = Arc::new(Frame {
+            width: 320,
+            height: 180,
+            stride: 640,
+            code: "YUYV".into(),
+            data: [16, 128].repeat(320 * 180),
+        });
+        let started = Instant::now();
+        let ms = |ms| started + Duration::from_millis(ms);
+        let recording =
+            Recording::start(&path, started, &picture, 30.0, Some(48_000), &Encoder::X264).unwrap();
+        for at in (0..2000).step_by(33) {
+            recording.push(picture.clone(), ms(at));
+        }
+        let tone = |level: f32| -> Vec<f32> {
+            (0..480)
+                .flat_map(|n| [if n / 24 % 2 == 0 { level } else { -level }; 2])
+                .collect()
+        };
+        for at in (0..2000).step_by(10) {
+            recording.push_sound(AudioChunk {
+                captured: ms(at),
+                samples: tone(0.2).into(),
+            });
+            // Music only plays in the second half, at a quarter of its level.
+            if at >= 1000 {
+                recording.push_music(ms(at), &tone(0.8), 0.25);
+            }
+        }
+        recording.stop(ms(2000)).unwrap();
+        let (mix, game, music) = (levels(&path, 0), levels(&path, 1), levels(&path, 2));
+        let length = video_duration_ms(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        assert!((length - 2000).abs() <= 34, "got {length} ms");
+        let near = |a: u32, b: u32| a.abs_diff(b) <= 2;
+        assert!(near(mix[1], 20) && near(mix[6], 40), "mix {mix:?}");
+        assert!(near(game[1], 20) && near(game[6], 20), "game {game:?}");
+        assert!(near(music[1], 0) && near(music[6], 80), "music {music:?}");
     }
 
     #[test]

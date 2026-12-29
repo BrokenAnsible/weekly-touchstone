@@ -12,6 +12,7 @@ touchstone-edit = { version = "0.1.0", path = "../../crates/edit" }
 touchstone-library = { version = "0.1.0", path = "../../crates/library" }
 touchstone-log = { version = "0.1.0", path = "../../crates/log" }
 touchstone-media = { version = "0.1.0", path = "../../crates/media" }
+touchstone-music = { version = "0.1.0", path = "../../crates/music" }
 touchstone-play = { version = "0.1.0", path = "../../crates/play" }
 touchstone-record = { version = "0.1.0", path = "../../crates/record" }
 

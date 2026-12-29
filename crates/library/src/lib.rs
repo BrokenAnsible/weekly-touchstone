@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use touchstone_log::{Event, EventLog, Result, jobs};
 
+mod music;
 mod tags;
 
+pub use music::{ClipMusic, SessionMusic, Stretch};
 pub use tags::{parse_tags, reuse_spelling};
 
 pub const CLIP_JOB: &str = "clip.export";
@@ -35,6 +37,7 @@ pub struct Clip {
     pub span: Span,
     pub tossed: bool,
     pub tags: Vec<String>,
+    pub music: ClipMusic,
     /// The event that last changed its picture, or 0 if none has.
     revision: i64,
 }
@@ -56,6 +59,10 @@ pub struct Session {
     pub video: PathBuf,
     pub fps: f64,
     pub duration_ms: i64,
+    /// Music that played while recording.
+    pub music: SessionMusic,
+    /// Whether the game and the music were kept on tracks of their own.
+    pub separate: bool,
     /// Every tag that was on at some point while recording.
     pub tags: Vec<String>,
     pub clips: Vec<Clip>,
@@ -86,6 +93,7 @@ impl Session {
             "fps": fps,
             "single": kind == Kind::Single,
             "tags": tags,
+            "separate_tracks": true,
         });
         let version = log.append(&stream(id), 0, "recording.started", &payload)?;
         let mut session = Self::blank(&payload);
@@ -107,6 +115,8 @@ impl Session {
             fps: started["fps"].as_f64().unwrap_or(30.0),
             duration_ms: 0,
             tags: read_tags(started),
+            music: SessionMusic::default(),
+            separate: started["separate_tracks"].as_bool().unwrap_or(false),
             clips: Vec::new(),
             open_clip: None,
             open_tags: Vec::new(),
@@ -160,6 +170,22 @@ impl Session {
         )
     }
 
+    /// Notes that music started, changed or stopped while recording.
+    pub fn note_music(&mut self, log: &EventLog, kind: &str, payload: Value) -> Result<()> {
+        self.record(log, kind, payload)
+    }
+
+    /// Changes, adds or takes away a clip's music.
+    pub fn set_clip_music(
+        &mut self,
+        log: &EventLog,
+        number: usize,
+        music: &ClipMusic,
+    ) -> Result<()> {
+        let payload = json!({ "clip": number, "music": music.to_json() });
+        self.record(log, "clip.music", payload)
+    }
+
     pub fn set_tossed(&mut self, log: &EventLog, number: usize, tossed: bool) -> Result<()> {
         let kind = if tossed {
             "clip.tossed"
@@ -205,7 +231,25 @@ impl Session {
     }
 
     fn folder(&self) -> &Path {
-        self.video.parent().unwrap_or(Path::new(""))
+        let folder = self.video.parent().unwrap_or(Path::new(""));
+        match (self.kind, self.separate) {
+            // These recordings are kept, one folder further in.
+            (Kind::Single, true) => folder.parent().unwrap_or(folder),
+            _ => folder,
+        }
+    }
+
+    /// Where a single clip's recording goes, inside the folder for such clips.
+    pub fn single_video(clips: &Path, id: &str) -> PathBuf {
+        clips.join("masters").join(format!("{id}.mkv"))
+    }
+
+    /// Older single clips have no recording. Once their music changes, the clip as it was
+    /// waits here.
+    pub fn untouched_file(&self) -> PathBuf {
+        self.folder()
+            .join("masters")
+            .join(format!("{}.mp4", self.id))
     }
 
     /// Queues an export for every clip whose newest version does not have one yet.
@@ -230,6 +274,9 @@ impl Session {
                     "start_ms": clip.span.start_ms,
                     "end_ms": clip.span.end_ms,
                     "single": self.kind == Kind::Single,
+                    "separate_tracks": self.separate,
+                    "untouched": self.untouched_file().to_string_lossy(),
+                    "music": clip.music.to_json(),
                 }),
             )?;
             count += 1;
@@ -275,21 +322,24 @@ impl Session {
             }
             "clip.stopped" => self.close_clip(number("at_ms")),
             "recording.stopped" | "recording.recovered" => self.finish(number("duration_ms")),
-            "clip.trimmed" | "clip.tossed" | "clip.restored" => {
+            "clip.trimmed" | "clip.tossed" | "clip.restored" | "clip.music" => {
                 let wanted = number("clip") as usize;
                 let Some(clip) = self.clips.iter_mut().find(|clip| clip.number == wanted) else {
                     return;
                 };
                 clip.revision = version;
-                if kind == "clip.trimmed" {
-                    clip.span = Span {
-                        start_ms: number("start_ms"),
-                        end_ms: number("end_ms"),
-                    };
-                } else {
-                    clip.tossed = kind == "clip.tossed";
+                match kind {
+                    "clip.trimmed" => {
+                        clip.span = Span {
+                            start_ms: number("start_ms"),
+                            end_ms: number("end_ms"),
+                        };
+                    }
+                    "clip.music" => clip.music = ClipMusic::from_json(&payload["music"]),
+                    _ => clip.tossed = kind == "clip.tossed",
                 }
             }
+            "music.started" | "music.volume" | "music.stopped" => self.music.apply(kind, payload),
             "recording.tags_added" => {
                 for tag in read_tags(payload) {
                     if !self.tags.contains(&tag) {
@@ -339,6 +389,7 @@ impl Session {
                 span,
                 tossed: false,
                 tags: std::mem::take(&mut self.open_tags),
+                music: ClipMusic::Captured,
                 revision: 0,
             });
         }
@@ -365,6 +416,29 @@ pub fn is_newest(log: &EventLog, job: &Value) -> Result<bool> {
         session.clip(number as usize)
     });
     Ok(clip.is_some_and(|clip| !clip.tossed && Some(clip.revision) == job["revision"].as_i64()))
+}
+
+/// What happens in the app outside of any recording: opening it, switching sources,
+/// changing tags and music. One stream for each time it is opened.
+pub struct Activity {
+    stream: String,
+    version: i64,
+}
+
+impl Activity {
+    pub fn open(log: &EventLog, id: &str, details: &Value) -> Result<Self> {
+        let mut activity = Self {
+            stream: format!("studio:{id}"),
+            version: 0,
+        };
+        activity.note(log, "studio.opened", details)?;
+        Ok(activity)
+    }
+
+    pub fn note(&mut self, log: &EventLog, kind: &str, details: &Value) -> Result<()> {
+        self.version = log.append(&self.stream, self.version, kind, details)?;
+        Ok(())
+    }
 }
 
 /// Notes a saved screenshot, and where in which recording it was taken.
@@ -444,7 +518,7 @@ mod tests {
         let mut session = start(&log, Kind::Single);
         session.stop(&log, 2500).unwrap();
         assert_eq!(spans(&session), [span(0, 2500)]);
-        assert_eq!(session.clip_file(1), Path::new("/v/s/s.mp4"));
+        assert_eq!(session.clip_file(1), Path::new("/v/s.mp4"));
         assert_eq!(Session::all(&log).unwrap(), [session]);
     }
 
@@ -558,6 +632,54 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_keeps_or_changes_its_music() {
+        let log = EventLog::in_memory().unwrap();
+        let mut session = start(&log, Kind::Recording);
+        let theme = json!({ "at_ms": 500, "song": "/m/theme.mp3", "volume": 25 });
+        session.note_music(&log, "music.started", theme).unwrap();
+        session.toggle_clip(&log, 1000, &[]).unwrap();
+        session.toggle_clip(&log, 3000, &[]).unwrap();
+        session
+            .note_music(&log, "music.stopped", json!({ "at_ms": 4000 }))
+            .unwrap();
+        session.toggle_clip(&log, 5000, &[]).unwrap();
+        session.stop(&log, 8000).unwrap();
+        let heard = |session: &Session, n: usize| {
+            let clip = session.clip(n).unwrap();
+            clip.music.heard(&session.music, clip.span)
+        };
+        assert_eq!(heard(&session, 1), Some(("/m/theme.mp3".into(), 25)));
+        assert_eq!(heard(&session, 2), None);
+        session.queue_clips(&log).unwrap();
+
+        let boss = ClipMusic::Song {
+            song: "/m/boss.mp3".into(),
+            volume: 75,
+        };
+        session.set_clip_music(&log, 1, &ClipMusic::None).unwrap();
+        assert_eq!(heard(&session, 1), None);
+        session.set_clip_music(&log, 2, &boss).unwrap();
+        assert_eq!(heard(&session, 2), Some(("/m/boss.mp3".into(), 75)));
+        // Each change means a new file, and the first ones are out of date.
+        session.queue_clips(&log).unwrap();
+        let jobs = jobs(&log);
+        assert_eq!(jobs.len(), 4);
+        assert!(!is_newest(&log, &jobs[0]).unwrap() && is_newest(&log, &jobs[3]).unwrap());
+        assert_eq!(Session::all(&log).unwrap(), [session]);
+    }
+
+    #[test]
+    fn activity_is_logged_in_order() {
+        let log = EventLog::in_memory().unwrap();
+        let mut activity = Activity::open(&log, "x", &json!({})).unwrap();
+        activity
+            .note(&log, "source.chosen", &json!({ "number": 2 }))
+            .unwrap();
+        let kinds: Vec<_> = log.stream("studio:x").unwrap();
+        assert_eq!(kinds[1].kind, "source.chosen");
+    }
+
+    #[test]
     fn older_recordings_still_load() {
         let log = EventLog::in_memory().unwrap();
         let old = json!({ "id": "old", "video": "/v/old/recording.mkv" });
@@ -565,6 +687,13 @@ mod tests {
             .unwrap();
         let session = Session::load(&log, "old").unwrap().unwrap();
         assert_eq!((session.kind, session.fps), (Kind::Recording, 30.0));
+        assert!(!session.separate);
+        let old = json!({ "id": "c", "video": "/v/clips/c.recording.mkv", "single": true });
+        log.append("recording:c", 0, "recording.started", &old)
+            .unwrap();
+        let single = Session::load(&log, "c").unwrap().unwrap();
+        assert_eq!(single.clip_file(1), Path::new("/v/clips/c.mp4"));
+        assert_eq!(single.untouched_file(), Path::new("/v/clips/masters/c.mp4"));
         assert!(is_newest(&log, &json!({ "number": 1 })).unwrap());
     }
 }

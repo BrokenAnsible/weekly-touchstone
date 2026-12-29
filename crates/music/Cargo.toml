@@ -1,0 +1,10 @@
+[package]
+name = "touchstone-music"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fastrand = "2.5.0"
+touchstone-capture = { version = "0.1.0", path = "../capture" }
+touchstone-core = { version = "0.1.0", path = "../core" }
+touchstone-media = { version = "0.1.0", path = "../media" }

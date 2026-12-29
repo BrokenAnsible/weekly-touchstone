@@ -14,6 +14,8 @@ use crate::contains;
 
 /// Small enough to feel immediate, large enough not to stutter.
 const BUFFER_FRAMES: u32 = 512;
+/// 50 ms at 48 kHz, for playback that does not have to match a picture.
+const STEADY_BUFFER_FRAMES: u32 = 2400;
 
 /// A short piece of sound: left, right, left, right...
 #[derive(Clone)]
@@ -216,11 +218,22 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    /// For live sound, which has to be heard at once.
     pub fn open(rate: u32) -> io::Result<Self> {
+        Self::with(rate, BUFFER_FRAMES, 40)
+    }
+
+    /// For music on its own. Plays about a quarter of a second later, but does not stutter when the
+    /// computer is busy.
+    pub fn steady(rate: u32) -> io::Result<Self> {
+        Self::with(rate, STEADY_BUFFER_FRAMES, 200)
+    }
+
+    fn with(rate: u32, buffer_frames: u32, reserve_ms: usize) -> io::Result<Self> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no speakers found"))?;
-        let queue = Arc::new(Mutex::new(Queue::new(rate)));
+        let queue = Arc::new(Mutex::new(Queue::new(rate, reserve_ms)));
         let open = |buffer_size| {
             let queue = queue.clone();
             let config = StreamConfig {
@@ -237,7 +250,7 @@ impl Monitor {
                 None,
             )
         };
-        let stream = open(BufferSize::Fixed(BUFFER_FRAMES))
+        let stream = open(BufferSize::Fixed(buffer_frames))
             .or_else(|_| open(BufferSize::Default))
             .map_err(other)?;
         stream.play().map_err(other)?;
@@ -255,17 +268,16 @@ impl Monitor {
 /// Keeps a small reserve, since the input and the speakers run on separate clocks.
 struct Queue {
     samples: VecDeque<f32>,
-    /// About 40 ms.
     reserve: usize,
     /// Waiting for the reserve to fill up.
     filling: bool,
 }
 
 impl Queue {
-    fn new(rate: u32) -> Self {
+    fn new(rate: u32, reserve_ms: usize) -> Self {
         Self {
             samples: VecDeque::new(),
-            reserve: rate as usize / 25 * 2,
+            reserve: rate as usize * reserve_ms / 1000 * 2,
             filling: true,
         }
     }
@@ -333,7 +345,7 @@ mod tests {
 
     #[test]
     fn the_queue_waits_for_a_reserve_and_never_falls_far_behind() {
-        let mut queue = Queue::new(1000); // 40 frames, 80 samples
+        let mut queue = Queue::new(1000, 40); // 40 frames, 80 samples
         let mut out = [9.0; 4];
         queue.add(&[1.0; 40]);
         queue.fill(&mut out);

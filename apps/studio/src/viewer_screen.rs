@@ -2,10 +2,13 @@
 
 use rune::tok;
 use rune::{Chord, Color, El, KeyEvent, Pixels, SurfaceFit, col, el, row};
+use std::path::PathBuf;
+use touchstone_core::Keys;
 use touchstone_library::Session;
 use touchstone_play::{HEIGHT, Player, WIDTH};
 
 use crate::line;
+use crate::music_box::MusicBox;
 use crate::news::News;
 use crate::recorder::{Command, Recorder};
 use crate::tag_box::{self, TagBox, Target};
@@ -44,6 +47,7 @@ pub struct ViewerScreen {
     /// Nothing is loaded, so there is nothing to pause or resume.
     stopped: bool,
     tag_request: Option<(Target, Vec<String>)>,
+    music_wanted: bool,
     /// Where the marker was last drawn, in steps, and whether the video was playing.
     drawn: (i32, bool),
 }
@@ -64,6 +68,7 @@ impl ViewerScreen {
             closed: false,
             stopped: true,
             tag_request: None,
+            music_wanted: false,
             drawn: (0, false),
         };
         screen.show(screen.viewer.shot());
@@ -87,6 +92,16 @@ impl ViewerScreen {
         self.tag_request.take()
     }
 
+    /// Whether the list of songs should open.
+    pub fn take_music_request(&mut self) -> bool {
+        std::mem::take(&mut self.music_wanted)
+    }
+
+    pub fn use_song(&mut self, song: PathBuf, volume: u8, recorder: &Recorder, news: &News) {
+        let effect = self.viewer.use_song(song, volume);
+        self.carry_out(effect, recorder, news);
+    }
+
     pub fn set_tags(&mut self, target: &Target, tags: &[String]) {
         self.viewer.set_tags(target, tags);
     }
@@ -99,7 +114,17 @@ impl ViewerScreen {
         let Some((_, key)) = pressed else {
             return false;
         };
-        match self.viewer.press(*key) {
+        self.press(*key, recorder, news);
+        true
+    }
+
+    pub fn press(&mut self, key: Key, recorder: &Recorder, news: &News) {
+        let effect = self.viewer.press(key);
+        self.carry_out(effect, recorder, news);
+    }
+
+    fn carry_out(&mut self, effect: Effect, recorder: &Recorder, news: &News) {
+        match effect {
             Effect::Nothing => {}
             Effect::Show(shot) => self.show(shot),
             Effect::Pause if self.stopped => {
@@ -107,16 +132,31 @@ impl ViewerScreen {
                 self.player.play(self.viewer.shot().then);
             }
             Effect::Pause => self.player.toggle_pause(),
-            Effect::Trim {
+            Effect::Refresh(mut what) => {
+                // Carry on from the same place, so the change can be heard.
+                let position = self.player.position_ms();
+                if (what.start_ms..what.end_ms).contains(&position) {
+                    what.from_ms = position;
+                }
+                match self.player.is_playing() {
+                    true => self.player.play(what),
+                    false => self.player.show(what, position),
+                }
+                self.stopped = false;
+            }
+            Effect::ChooseMusic => self.music_wanted = true,
+            Effect::Save {
                 recording,
                 number,
                 span,
+                music,
                 then,
             } => {
-                recorder.send(Command::Trim {
+                recorder.send(Command::Edit {
                     recording,
                     number,
                     span,
+                    music,
                 });
                 self.show(then);
             }
@@ -143,7 +183,6 @@ impl ViewerScreen {
                 self.closed = true;
             }
         }
-        true
     }
 
     fn show(&mut self, shot: Shot) {
@@ -157,7 +196,13 @@ impl ViewerScreen {
         share(self.player.position_ms(), view.start_ms, view.end_ms)
     }
 
-    pub fn view(&self, message: Option<&str>, tag_box: Option<&TagBox>) -> El {
+    pub fn view(
+        &self,
+        message: Option<&str>,
+        tag_box: Option<&TagBox>,
+        music_box: Option<&MusicBox>,
+        keys: &Keys,
+    ) -> El {
         let theme = tok::theme(true);
         let item = self.viewer.item();
         let (place, total) = self.viewer.place();
@@ -175,12 +220,20 @@ impl ViewerScreen {
             }
         }
 
+        let music = item.describe_music().map(|music| format!("Music: {music}"));
         let mut lower = col()
             .w_full()
             .padding(10.0)
             .gap(6.0)
             .child(line(title, theme.text))
-            .child(line(tag_box::describe(&item.tags), theme.text_secondary));
+            .child(line(
+                format!(
+                    "{}    |    {}",
+                    tag_box::describe(&item.tags),
+                    music.as_deref().unwrap_or("no music")
+                ),
+                theme.text_secondary,
+            ));
         if !item.is_single() {
             lower = lower.child(self.strip()).child(self.ends());
         }
@@ -209,10 +262,21 @@ impl ViewerScreen {
             "Space: {play}    J: next clip    K: previous    U: undo    O: original    \
              Enter: save    Esc: live view"
         );
-        let sorting = format!("X: {toss}    {tag}");
-        lower = match tag_box {
-            Some(tag_box) => lower.child(tag_box.view()),
-            None => lower
+        let upper = |key: &str| key.to_uppercase();
+        let sound = match music.is_some() {
+            true => format!(
+                "{}: remove music    {} {}: volume",
+                upper(&keys.music),
+                upper(&keys.softer),
+                upper(&keys.louder)
+            ),
+            false => format!("{}: add music", upper(&keys.music)),
+        };
+        let sorting = format!("{sound}    X: {toss}    {tag}");
+        lower = match (tag_box, music_box) {
+            (Some(tag_box), _) => lower.child(tag_box.view()),
+            (None, Some(music_box)) => lower.child(music_box.view()),
+            (None, None) => lower
                 .child(line(moving.into(), theme.text))
                 .child(line(rest, theme.text_secondary))
                 .child(line(sorting, theme.text_secondary)),

@@ -12,8 +12,9 @@ const SMOOTH_SECONDS: f64 = 1.0;
 const CORRECT_SECONDS: f64 = 5.0;
 
 pub struct Timeline {
+    channels: usize,
     rate: f64,
-    /// Frames written so far. A frame is one left and one right sample.
+    /// Frames written so far. A frame is one sample for each channel.
     written: u64,
     started: bool,
     /// Average gap between where sound belongs and where it would land, in frames.
@@ -23,8 +24,9 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    pub fn new(rate: u32) -> Self {
+    pub fn new(rate: u32, channels: usize) -> Self {
         Self {
+            channels,
             rate: f64::from(rate),
             written: 0,
             started: false,
@@ -41,7 +43,7 @@ impl Timeline {
             if gap > 0.0 {
                 self.silence(gap.round() as u64, out);
             } else {
-                let skip = (-gap).round() as usize * 2;
+                let skip = (-gap).round() as usize * self.channels;
                 samples = &samples[skip.min(samples.len())..];
             }
             self.gap = 0.0;
@@ -52,7 +54,7 @@ impl Timeline {
             return;
         }
 
-        let seconds = (samples.len() / 2) as f64 / self.rate;
+        let seconds = (samples.len() / self.channels) as f64 / self.rate;
         self.gap += (gap - self.gap) * (seconds / SMOOTH_SECONDS).min(1.0);
         self.carry += self.gap * (seconds / CORRECT_SECONDS).min(1.0);
         let extra = self.carry.trunc();
@@ -69,17 +71,18 @@ impl Timeline {
     }
 
     fn silence(&mut self, frames: u64, out: &mut Vec<f32>) {
-        out.resize(out.len() + frames as usize * 2, 0.0);
+        out.resize(out.len() + frames as usize * self.channels, 0.0);
         self.written += frames;
     }
 
     /// Writes the samples, spread over `extra` more (or fewer) frames than they came in.
     fn write(&mut self, samples: &[f32], extra: i64, out: &mut Vec<f32>) {
-        let frames = samples.len() / 2;
+        let channels = self.channels;
+        let frames = samples.len() / channels;
         let target = (frames as i64 + extra).max(0) as usize;
         self.written += target as u64;
         if extra == 0 || frames == 0 || target == 0 {
-            out.extend_from_slice(&samples[..target.min(frames) * 2]);
+            out.extend_from_slice(&samples[..target.min(frames) * channels]);
             return;
         }
         let step = frames as f64 / target as f64;
@@ -88,8 +91,11 @@ impl Timeline {
             let first = (position as usize).min(frames - 1);
             let second = (first + 1).min(frames - 1);
             let blend = (position - first as f64) as f32;
-            for side in 0..2 {
-                let (a, b) = (samples[first * 2 + side], samples[second * 2 + side]);
+            for side in 0..channels {
+                let (a, b) = (
+                    samples[first * channels + side],
+                    samples[second * channels + side],
+                );
                 out.push(a + (b - a) * blend);
             }
         }
@@ -102,7 +108,7 @@ mod tests {
 
     #[test]
     fn the_start_is_trimmed_and_holes_are_silent() {
-        let mut timeline = Timeline::new(10);
+        let mut timeline = Timeline::new(10, 2);
         let mut out = Vec::new();
         // Heard from 0.2 seconds before the start, so two frames go.
         timeline.place(-0.2, &[1.0, 1.0, 2.0, 2.0, 3.0, 3.0], &mut out);
@@ -118,7 +124,7 @@ mod tests {
     #[test]
     fn a_drifting_sound_card_stays_in_sync() {
         for real_rate in [47_990.4, 48_009.6] {
-            let mut timeline = Timeline::new(48_000);
+            let mut timeline = Timeline::new(48_000, 2);
             let chunk = [0.0; 1024];
             let mut out = Vec::new();
             let mut worst: f64 = 0.0;

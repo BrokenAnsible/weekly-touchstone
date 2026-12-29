@@ -1,12 +1,11 @@
 //! One run through a piece of video, paced by the clock, or one picture from it.
 
-use std::io::{self, Read};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
+use std::io;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
-use touchstone_media::ffmpeg;
+use touchstone_media::{Decoder, Part, ffmpeg, samples};
 
 use crate::{HEIGHT, Loop, WIDTH};
 
@@ -58,24 +57,33 @@ impl Reel {
         video
             .args(["-map", "0:v:0", "-vf", &filter])
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+        let part = Part {
+            from_ms,
+            start_ms: what.start_ms,
+            end_ms: what.end_ms,
+        };
         let mut sound = ffmpeg();
         input(&mut sound);
-        sound.args(["-map", "0:a:0", "-ac", "2"]).args([
-            "-ar",
-            &SOUND_RATE.to_string(),
-            "-f",
-            "f32le",
-            "-",
-        ]);
+        match what.sound.args(&what.video, part)? {
+            Some(args) => {
+                sound
+                    .args(args.inputs)
+                    .args(["-filter_complex", &args.filter, "-map", "[sound]"]);
+            }
+            // Fails at once, which counts as a video without sound.
+            None => {
+                sound.args(["-map", "0:a:0"]);
+            }
+        }
+        sound
+            .args(["-ac", "2", "-ar", &SOUND_RATE.to_string()])
+            .args(["-f", "f32le", "-"]);
 
         Ok(Self {
             from_ms,
             fps: what.fps,
             pictures: Decoder::start(video, PICTURE_BYTES, 8, |bytes| bytes)?,
-            sound: Decoder::start(sound, PIECE_FRAMES * 8, 50, |bytes| {
-                let samples = bytes.as_chunks().0.iter();
-                samples.map(|sample| f32::from_le_bytes(*sample)).collect()
-            })?,
+            sound: Decoder::start(sound, PIECE_FRAMES * 8, 50, samples)?,
             opened: Instant::now(),
             started: None,
             first: None,
@@ -193,46 +201,6 @@ fn fit() -> String {
         "scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,\
          pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
     )
-}
-
-/// An FFmpeg whose output is read in pieces of equal size.
-struct Decoder<T> {
-    child: Child,
-    items: Receiver<T>,
-}
-
-impl<T: Send + 'static> Decoder<T> {
-    fn start(
-        mut command: Command,
-        piece_bytes: usize,
-        ahead: usize,
-        convert: fn(Vec<u8>) -> T,
-    ) -> io::Result<Self> {
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut output = child.stdout.take().expect("stdout was piped");
-        let (sender, items) = mpsc::sync_channel(ahead);
-        thread::spawn(move || {
-            loop {
-                let mut piece = vec![0; piece_bytes];
-                // Ends when FFmpeg does, or when nobody wants more.
-                if output.read_exact(&mut piece).is_err() || sender.send(convert(piece)).is_err() {
-                    return;
-                }
-            }
-        });
-        Ok(Self { child, items })
-    }
-}
-
-impl<T> Drop for Decoder<T> {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 fn seconds(ms: i64) -> String {

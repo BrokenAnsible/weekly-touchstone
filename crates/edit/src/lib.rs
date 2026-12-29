@@ -7,13 +7,14 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use touchstone_media::{Encoder, Running, ffmpeg};
+use touchstone_media::{Encoder, Part, Running, SoundPlan, ffmpeg};
 
 pub struct ClipExport {
     pub source: PathBuf,
     pub output: PathBuf,
     pub start_ms: i64,
     pub end_ms: i64,
+    pub sound: SoundPlan,
 }
 
 impl ClipExport {
@@ -21,22 +22,16 @@ impl ClipExport {
     ///
     /// `tick` runs a few times a second. If it fails, the export is abandoned.
     pub fn run(&self, encoder: &Encoder, tick: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-        let partial = self.partial();
         let mut command = ffmpeg();
         command
             .stdin(Stdio::null())
             .args(encoder.device_args())
             .args(["-ss", &seconds(self.start_ms)])
-            .arg("-i")
-            .arg(&self.source)
             .args(["-t", &seconds(self.end_ms - self.start_ms)])
-            // The question mark allows for recordings without sound.
-            .args([
-                "-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k",
-            ])
-            .args(encoder.output_args("null", 60))
-            .args(["-movflags", "+faststart"])
-            .arg(&partial);
+            .arg("-i")
+            .arg(&self.source);
+        self.add_sound(&mut command)?;
+        command.args(encoder.output_args("null", 60));
         self.finish(&mut command, tick)
     }
 
@@ -44,14 +39,29 @@ impl ClipExport {
     /// this is quick and loses nothing.
     pub fn repackage(&self, tick: impl FnMut() -> io::Result<()>) -> io::Result<()> {
         let mut command = ffmpeg();
-        command
-            .stdin(Stdio::null())
-            .arg("-i")
-            .arg(&self.source)
-            .args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"])
-            .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
-            .arg(self.partial());
+        command.stdin(Stdio::null()).arg("-i").arg(&self.source);
+        self.add_sound(&mut command)?;
+        command.args(["-c:v", "copy"]);
         self.finish(&mut command, tick)
+    }
+
+    fn add_sound(&self, command: &mut Command) -> io::Result<()> {
+        let part = Part {
+            from_ms: self.start_ms,
+            start_ms: self.start_ms,
+            end_ms: self.end_ms,
+        };
+        let sound = self.sound.args(&self.source, part)?;
+        if let Some(sound) = &sound {
+            command
+                .args(&sound.inputs)
+                .args(["-filter_complex", &sound.filter]);
+        }
+        command.args(["-map", "0:v:0"]);
+        if sound.is_some() {
+            command.args(["-map", "[sound]", "-c:a", "aac", "-b:a", "192k"]);
+        }
+        Ok(())
     }
 
     /// Work under another name, so a half-written clip never looks finished.
@@ -65,6 +75,7 @@ impl ClipExport {
         mut tick: impl FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
         let partial = self.partial();
+        command.args(["-movflags", "+faststart"]).arg(&partial);
         let mut running = Running::start(command)?;
         while !running.has_ended()? {
             if let Err(error) = tick() {
@@ -118,6 +129,7 @@ mod tests {
             output: dir.join("whole.mp4"),
             start_ms: 0,
             end_ms: 4000,
+            sound: SoundPlan::Track(0),
         };
         whole.repackage(|| Ok(())).unwrap();
         let whole_length = video_duration_ms(&whole.output).unwrap();
@@ -129,6 +141,7 @@ mod tests {
             output: dir.join("clip-01.mp4"),
             start_ms: 1500,
             end_ms: 3000,
+            sound: SoundPlan::Track(0),
         };
         export.run(&Encoder::X264, || Ok(())).unwrap();
         let length = video_duration_ms(&export.output).unwrap();
@@ -148,5 +161,70 @@ mod tests {
             "the clip should have sound"
         );
         assert_eq!(files, 2, "the partial file should be gone");
+    }
+
+    /// How loud each quarter second is, in hundredths.
+    fn levels(path: &Path) -> Vec<u32> {
+        let output = Command::new(touchstone_media::tool("ffmpeg"))
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-f", "f32le", "-ac", "1", "-ar", "48000", "-"])
+            .output()
+            .unwrap();
+        let samples = touchstone_media::samples(output.stdout);
+        let parts = samples.as_chunks::<12_000>().0.iter();
+        parts
+            .map(|part| (part.iter().fold(0.0_f32, |m, s| m.max(s.abs())) * 100.0) as u32)
+            .collect()
+    }
+
+    #[test]
+    fn a_song_can_be_added_to_a_silent_clip() {
+        let dir = std::env::temp_dir().join(format!("touchstone-song-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (source, song) = (dir.join("clip.mkv"), dir.join("it's a \"song\", ok.wav"));
+        let mut make = ffmpeg();
+        make.args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=30:duration=4",
+        ])
+        .args(Encoder::X264.output_args("null", 30))
+        .arg(&source);
+        Running::start(&mut make).unwrap().wait().unwrap();
+        // Quiet, and shorter than the clip.
+        let mut make = ffmpeg();
+        make.args(["-f", "lavfi", "-i", "sine=duration=1,volume=0.3"])
+            .arg(&song);
+        Running::start(&mut make).unwrap().wait().unwrap();
+
+        let make = |volume, name: &str| {
+            let export = ClipExport {
+                source: source.clone(),
+                output: dir.join(name),
+                start_ms: 500,
+                end_ms: 3500,
+                sound: SoundPlan::WithSong {
+                    game: 0,
+                    song: song.clone(),
+                    volume,
+                },
+            };
+            export.run(&Encoder::X264, || Ok(())).unwrap();
+            (
+                levels(&export.output),
+                video_duration_ms(&export.output).unwrap(),
+            )
+        };
+        let (loud, length) = make(100, "loud.mp4");
+        let (quiet, _) = make(10, "quiet.mp4");
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!((length - 3000).abs() <= 34, "got {length} ms");
+        // It repeats to the end, and fades there.
+        assert!(loud[9] > 10 && loud[9].abs_diff(loud[4]) <= 2, "{loud:?}");
+        assert!(loud[11] < loud[9] && loud[0] < loud[4], "{loud:?}");
+        assert!(quiet[5] * 10 < loud[5], "{quiet:?} {loud:?}");
     }
 }

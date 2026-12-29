@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use touchstone_capture::Monitor;
+use touchstone_media::SoundPlan;
 
 use reel::{Reel, SOUND_RATE};
 
@@ -21,6 +22,7 @@ pub const HEIGHT: u32 = 540;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loop {
     pub video: PathBuf,
+    pub sound: SoundPlan,
     pub fps: f64,
     pub from_ms: i64,
     pub start_ms: i64,
@@ -251,6 +253,7 @@ mod tests {
         );
         player.play(Loop {
             video: path.clone(),
+            sound: SoundPlan::Track(0),
             fps: 30.0,
             from_ms: 1500,
             start_ms: 1000,
@@ -294,6 +297,7 @@ mod tests {
         );
         let what = Loop {
             video: path.clone(),
+            sound: SoundPlan::Track(0),
             fps: 30.0,
             from_ms: 1000,
             start_ms: 500,
@@ -321,6 +325,7 @@ mod tests {
         let player = Player::new(|_| {}, move |error| seen.lock().unwrap().push(error));
         player.play(Loop {
             video: "does-not-exist.mkv".into(),
+            sound: SoundPlan::Track(0),
             fps: 30.0,
             from_ms: 0,
             start_ms: 0,

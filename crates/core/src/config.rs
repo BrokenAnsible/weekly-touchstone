@@ -22,6 +22,7 @@ pub struct Config {
     pub audio: Audio,
     pub folders: Folders,
     pub recording: Recording,
+    pub music: Music,
     pub keys: Keys,
 }
 
@@ -88,6 +89,66 @@ pub enum EncoderChoice {
     X264,
 }
 
+/// How loud music can be, in percent.
+pub const VOLUMES: [u8; 5] = [10, 25, 50, 75, 100];
+
+/// Background music.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Music {
+    folder: String,
+    pub mode: MusicMode,
+    pub volume: u8,
+}
+
+impl Default for Music {
+    fn default() -> Self {
+        Self {
+            folder: String::new(),
+            mode: MusicMode::default(),
+            volume: 25,
+        }
+    }
+}
+
+impl Music {
+    pub fn folder(&self) -> Option<PathBuf> {
+        choose(&self.folder, dirs::audio_dir(), "Music")
+    }
+}
+
+/// What happens when a song ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MusicMode {
+    /// The same song again.
+    #[default]
+    Repeat,
+    /// The next one in the folder, by name, and then from the top.
+    Playlist,
+    /// Any other one.
+    Random,
+}
+
+impl MusicMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Repeat => "repeat",
+            Self::Playlist => "playlist",
+            Self::Random => "random",
+        }
+    }
+
+    /// The one after this, for a key that steps through them.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Repeat => Self::Playlist,
+            Self::Playlist => Self::Random,
+            Self::Random => Self::Repeat,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Keys {
@@ -97,6 +158,11 @@ pub struct Keys {
     pub listen: String,
     pub viewer: String,
     pub tags: String,
+    pub music: String,
+    pub music_mode: String,
+    pub next_song: String,
+    pub softer: String,
+    pub louder: String,
 }
 
 impl Default for Keys {
@@ -108,13 +174,18 @@ impl Default for Keys {
             listen: "m".into(),
             viewer: "v".into(),
             tags: "t".into(),
+            music: "b".into(),
+            music_mode: "shift+b".into(),
+            next_song: "n".into(),
+            softer: "-".into(),
+            louder: "=".into(),
         }
     }
 }
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 6] {
+    pub fn all(&self) -> [(&'static str, &str); 11] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -122,6 +193,11 @@ impl Keys {
             ("listen", &self.listen),
             ("viewer", &self.viewer),
             ("tags", &self.tags),
+            ("music", &self.music),
+            ("music_mode", &self.music_mode),
+            ("next_song", &self.next_song),
+            ("softer", &self.softer),
+            ("louder", &self.louder),
         ]
     }
 }
@@ -209,6 +285,9 @@ impl Config {
                     "sources.{number}: say which device with video = ..."
                 ));
             }
+        }
+        if !VOLUMES.contains(&config.music.volume) {
+            return Err("music: volume must be 10, 25, 50, 75 or 100".into());
         }
         let keys = config.keys.all();
         let is_number = |key: &str| matches!(key.trim().as_bytes(), [b'1'..=b'9']);
