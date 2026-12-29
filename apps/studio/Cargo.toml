@@ -8,6 +8,7 @@ jiff = "1.1.1"
 serde_json = "1.0.157"
 touchstone-capture = { version = "0.1.0", path = "../../crates/capture" }
 touchstone-core = { version = "0.1.0", path = "../../crates/core" }
+touchstone-cover = { version = "0.1.0", path = "../../crates/cover" }
 touchstone-edit = { version = "0.1.0", path = "../../crates/edit" }
 touchstone-library = { version = "0.1.0", path = "../../crates/library" }
 touchstone-log = { version = "0.1.0", path = "../../crates/log" }

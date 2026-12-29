@@ -37,6 +37,19 @@ mode = "repeat"
 # 10, 25, 50, 75 or 100
 volume = 25
 
+[blur]
+# How far a blurred strip reaches into the picture, in percent. From 5 to 50.
+edge = 15
+# While the whole picture is blurred, one of these is written on it. Use [] for none.
+lines = [
+    "Nothing to see here",
+    "Brb, boss fight IRL",
+    "Loading personality...",
+    "You can't pause an online game, Mom",
+    "Skipping this cutscene",
+    "Touching grass",
+]
+
 [keys]
 # A single key such as "r", or a combination such as "ctrl+shift+r".
 record = "r"
@@ -50,3 +63,8 @@ music_mode = "shift+b"
 next_song = "n"
 softer = "-"
 louder = "="
+blur_top = "shift+5"
+blur_bottom = "shift+6"
+blur_right = "shift+7"
+blur_left = "shift+8"
+blur_all = "shift+0"

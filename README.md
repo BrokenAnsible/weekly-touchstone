@@ -12,6 +12,7 @@ take a screenshot. Mark clips while you play, and they are cut for you when you 
 - **Automatic export** of every clip when a recording stops
 - **A clip viewer** for pulling a clip's start and end out into the recording around it
 - **Background music** that you can change or remove afterwards
+- **Privacy blur** for names and anything else viewers should not see
 - **Tags** that follow everything you capture, so you can find it later
 - **Hardware encoding** on NVIDIA and AMD graphics, with a fallback that needs neither
 - **A full history** of every change, so an edited clip can always be put back
@@ -67,6 +68,8 @@ touchstone-studio
 | `-` / `=` | Music volume: 10, 25, 50, 75 or 100% |
 | `N` | Next song |
 | `Shift+B` | Music mode: repeat, playlist or random |
+| `Shift+5` / `6` / `7` / `8` | Blur the top, bottom, right or left edge |
+| `Shift+0` | Blur everything, with a message on top |
 | `1` to `9` | Switch to another source |
 
 Use headphones with `M` if your sound input is a microphone, or it may squeal.
@@ -108,6 +111,18 @@ source uses a microphone, wear headphones, or it will hear the music too.
 **You are responsible for the music you use.** Weekly Touchstone comes with none. Only use
 music you have the rights to, because sites such as YouTube detect songs and may block your
 video or take its earnings.
+
+### Blur what viewers should not see
+
+Press `Shift+6` to blur the bottom of the picture, for example to hide your user name.
+`Shift+5`, `Shift+7` and `Shift+8` do the same for the top, right and left. Press the same
+keys again to clear them. `Shift+0` blurs the whole picture and writes a random message on
+it, while the sound carries on. You can change the messages, and how far the edges reach,
+in the settings.
+
+What you see is what gets saved. The blur is part of your recordings, clips and
+screenshots, so **it cannot be removed later**, and it only hides things from the moment
+you press the key.
 
 ### Record, and mark clips as you go
 

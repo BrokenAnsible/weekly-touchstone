@@ -13,6 +13,12 @@ opt-level = 3
 [profile.dev.package.touchstone-capture]
 opt-level = 3
 
+[profile.dev.package.touchstone-cover]
+opt-level = 3
+
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
+
 # Debug info for Rune's many crates only slows the build down.
 [profile.dev.package."*"]
 debug = false

@@ -7,6 +7,7 @@ mod audio;
 mod frame;
 #[cfg(target_os = "linux")]
 mod linux;
+mod redraw;
 mod sources;
 #[cfg(target_os = "linux")]
 mod usb;

@@ -13,6 +13,7 @@ use jiff::ZonedDateTime;
 use serde_json::{Value, json};
 use touchstone_capture::{AudioChunk, Frame};
 use touchstone_core::{Config, EncoderChoice};
+use touchstone_cover::Showing;
 use touchstone_library::{
     Activity, ClipMusic, Kind, Session, Span, default_log_path, log_screenshot, reuse_spelling,
 };
@@ -41,6 +42,8 @@ pub enum Command {
     Tag(Target, Vec<String>),
     /// Something changed in the live music, at this moment.
     Music(Happened, Instant),
+    /// Something was covered or uncovered at this moment.
+    Cover(Showing, Instant),
     /// Whatever changed about a clip.
     Edit {
         recording: String,
@@ -277,6 +280,10 @@ impl Worker {
             },
             Command::Tag(target, tags) => self.tag(target, tags),
             Command::Music(happened, at) => self.note_music(happened, at),
+            Command::Cover(showing, at) => {
+                let details = cover_details(&showing);
+                self.note("blur.changed", details, at)
+            }
             Command::Edit {
                 recording,
                 number,
@@ -341,7 +348,7 @@ impl Worker {
     /// Writes down a change in the live music. If something is being recorded, it is part
     /// of that recording's story too.
     fn note_music(&mut self, happened: Happened, at: Instant) -> Outcome {
-        let (kind, mut details) = match happened {
+        let (kind, details) = match happened {
             Happened::Started { song, volume } => {
                 self.music = Some(LiveMusic {
                     song,
@@ -366,11 +373,17 @@ impl Worker {
                 return Ok(());
             }
         };
+        self.note(kind, details, at)
+    }
+
+    /// Writes something down for this run of the app, and for the recording if there is
+    /// one, along with where in it that was.
+    fn note(&mut self, kind: &str, mut details: Value, at: Instant) -> Outcome {
         self.activity.note(&self.log, kind, &details)?;
         let started = self.progress().map(|progress| progress.started);
         if let Some((session, started)) = self.session.as_mut().zip(started) {
             details["at_ms"] = millis(started, at).into();
-            session.note_music(&self.log, kind, details)?;
+            session.note(&self.log, kind, details)?;
         }
         Ok(())
     }
@@ -434,8 +447,16 @@ impl Worker {
             let mut details = self.music_details(at);
             details["at_ms"] = 0.into();
             if let Some(session) = &mut self.session {
-                session.note_music(&self.log, "music.started", details)?;
+                session.note(&self.log, "music.started", details)?;
             }
+        }
+        let showing = self.feed.cover.showing();
+        if !showing.parts.is_empty()
+            && let Some(session) = &mut self.session
+        {
+            let mut details = cover_details(&showing);
+            details["at_ms"] = 0.into();
+            session.note(&self.log, "blur.changed", details)?;
         }
         self.feed.tape.insert(Rolling {
             recording,
@@ -578,6 +599,11 @@ impl Worker {
     fn set_progress(&self, progress: Option<Progress>) {
         *self.progress.lock().unwrap() = progress;
     }
+}
+
+fn cover_details(showing: &Showing) -> Value {
+    let parts: Vec<_> = showing.parts.iter().map(|part| part.name()).collect();
+    json!({ "parts": parts, "words": showing.words })
 }
 
 /// The local time, which also keeps folders in order.

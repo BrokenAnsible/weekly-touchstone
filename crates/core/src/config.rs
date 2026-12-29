@@ -23,6 +23,7 @@ pub struct Config {
     pub folders: Folders,
     pub recording: Recording,
     pub music: Music,
+    pub blur: Blur,
     pub keys: Keys,
 }
 
@@ -137,6 +138,33 @@ impl Music {
     }
 }
 
+/// Hiding things from viewers.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Blur {
+    /// How far each strip reaches into the picture, in percent.
+    pub edge: u32,
+    /// One of these is shown while the whole picture is blurred.
+    pub lines: Vec<String>,
+}
+
+impl Default for Blur {
+    fn default() -> Self {
+        let lines = [
+            "Nothing to see here",
+            "Brb, boss fight IRL",
+            "Loading personality...",
+            "You can't pause an online game, Mom",
+            "Skipping this cutscene",
+            "Touching grass",
+        ];
+        Self {
+            edge: 15,
+            lines: lines.map(String::from).into(),
+        }
+    }
+}
+
 /// What happens when a song ends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -183,6 +211,11 @@ pub struct Keys {
     pub next_song: String,
     pub softer: String,
     pub louder: String,
+    pub blur_top: String,
+    pub blur_bottom: String,
+    pub blur_right: String,
+    pub blur_left: String,
+    pub blur_all: String,
 }
 
 impl Default for Keys {
@@ -199,13 +232,18 @@ impl Default for Keys {
             next_song: "n".into(),
             softer: "-".into(),
             louder: "=".into(),
+            blur_top: "shift+5".into(),
+            blur_bottom: "shift+6".into(),
+            blur_right: "shift+7".into(),
+            blur_left: "shift+8".into(),
+            blur_all: "shift+0".into(),
         }
     }
 }
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 11] {
+    pub fn all(&self) -> [(&'static str, &str); 16] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -218,6 +256,11 @@ impl Keys {
             ("next_song", &self.next_song),
             ("softer", &self.softer),
             ("louder", &self.louder),
+            ("blur_top", &self.blur_top),
+            ("blur_bottom", &self.blur_bottom),
+            ("blur_right", &self.blur_right),
+            ("blur_left", &self.blur_left),
+            ("blur_all", &self.blur_all),
         ]
     }
 }
@@ -308,6 +351,9 @@ impl Config {
         }
         if !VOLUMES.contains(&config.music.volume) {
             return Err("music: volume must be 10, 25, 50, 75 or 100".into());
+        }
+        if !(5..=50).contains(&config.blur.edge) {
+            return Err("blur: edge must be from 5 to 50".into());
         }
         let keys = config.keys.all();
         let is_number = |key: &str| matches!(key.trim().as_bytes(), [b'1'..=b'9']);
@@ -419,6 +465,7 @@ mod tests {
             ("[sources.10]\nvideo = \"x\"", "1 to 9"),
             ("[sources.1]\nname = \"x\"", "sources.1"),
             ("[keys]\nclip = \"3\"", "numbers choose sources"),
+            ("[blur]\nedge = 90", "5 to 50"),
         ] {
             let error = Config::parse(text).unwrap_err();
             assert!(error.contains(problem), "{error}");

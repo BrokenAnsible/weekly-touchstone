@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Pixels, Waker};
 use touchstone_capture::{Frame, Source, VideoSource};
+use touchstone_cover::Cover;
 
 use crate::recorder::Tape;
 use crate::selector::Selector;
@@ -27,7 +28,7 @@ pub enum Status {
     Failed(String),
 }
 
-/// The newest frame exactly as the camera sent it, and the place of its source.
+/// The newest frame as it may be shown, and the place of its source.
 type Latest = (usize, Arc<Frame>);
 
 /// The newest picture and how the camera is doing. Clones share everything.
@@ -39,17 +40,20 @@ pub struct Feed {
     /// Frames per second the camera promised.
     fps: Arc<Mutex<Option<f64>>>,
     pub tape: Tape,
+    /// Applied before anyone else sees a frame.
+    pub cover: Cover,
     hidden: Arc<AtomicBool>,
 }
 
 impl Feed {
-    pub fn new() -> Self {
+    pub fn new(cover: Cover) -> Self {
         Self {
             picture: Pixels::new(),
             status: Arc::new(Mutex::new(Status::Starting)),
             latest: Arc::default(),
             fps: Arc::default(),
             tape: Tape::default(),
+            cover,
             hidden: Arc::default(),
         }
     }
@@ -129,7 +133,7 @@ impl Feed {
         let mut frames = 0;
         let mut since = Instant::now();
         loop {
-            let frame = Arc::new(source.next_frame()?);
+            let mut frame = Arc::new(source.next_frame()?);
             let captured = Instant::now();
             if selector.current() != place {
                 return Ok(());
@@ -140,7 +144,16 @@ impl Feed {
                 continue;
             }
             // One damaged frame is not worth stopping for.
-            let Ok(image) = frame.to_rgba() else { continue };
+            let Ok(mut image) = frame.to_rgba() else {
+                continue;
+            };
+            if self.cover.draw(&mut image) {
+                // Better to miss a frame than to show what should be covered.
+                let Ok(covered) = frame.redrawn(&image) else {
+                    continue;
+                };
+                frame = Arc::new(covered);
+            }
             let (width, height) = image.dimensions();
             self.set_latest(Some((place, frame.clone())));
             self.tape.push(&frame, captured);
@@ -171,7 +184,7 @@ mod tests {
 
     #[test]
     fn a_late_frame_from_another_source_does_not_count() {
-        let feed = Feed::new();
+        let feed = Feed::new(Cover::new(15, Vec::new()));
         let frame = Frame {
             width: 2,
             height: 1,

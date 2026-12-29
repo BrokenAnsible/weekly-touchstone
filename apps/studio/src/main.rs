@@ -27,6 +27,7 @@ use sound::Sound;
 use tag_box::{TagBox, Target};
 use touchstone_capture::sources;
 use touchstone_core::{Config, Keys};
+use touchstone_cover::{Cover, Part, Showing};
 use touchstone_library::Kind;
 use touchstone_music::{Deck, Playing, title};
 use viewer_screen::ViewerScreen;
@@ -62,6 +63,7 @@ struct Studio {
     meter: Meter,
     tags: Vec<String>,
     music: Playing,
+    blur: Showing,
     message: Option<Message>,
 }
 
@@ -85,6 +87,7 @@ struct Bindings {
     next_song: Chord,
     softer: Chord,
     louder: Chord,
+    blur: [(Chord, Part); 5],
 }
 
 impl Bindings {
@@ -104,6 +107,13 @@ impl Bindings {
             next_song: chord("next_song", &keys.next_song)?,
             softer: chord("softer", &keys.softer)?,
             louder: chord("louder", &keys.louder)?,
+            blur: [
+                (chord("blur_top", &keys.blur_top)?, Part::Top),
+                (chord("blur_bottom", &keys.blur_bottom)?, Part::Bottom),
+                (chord("blur_right", &keys.blur_right)?, Part::Right),
+                (chord("blur_left", &keys.blur_left)?, Part::Left),
+                (chord("blur_all", &keys.blur_all)?, Part::Everything),
+            ],
         })
     }
 }
@@ -132,7 +142,8 @@ impl Studio {
     fn with(config: Config) -> Result<Self, String> {
         let (sender, inbox) = mpsc::channel();
         let (recorder, commands) = Recorder::new();
-        let feed = Feed::new();
+        let cover = Cover::new(config.blur.edge, config.blur.lines.clone());
+        let feed = Feed::new(cover);
         let (tape, writer) = (feed.tape.clone(), recorder.clone());
         let deck = Deck::new(
             config.music.folder(),
@@ -161,6 +172,7 @@ impl Studio {
             progress: None,
             meter: Meter::default(),
             tags: Vec::new(),
+            blur: Showing::default(),
             message: None,
         })
     }
@@ -286,6 +298,11 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
         studio.music = music;
         changed = true;
     }
+    let blur = studio.feed.cover.showing();
+    if blur != studio.blur {
+        studio.blur = blur;
+        changed = true;
+    }
     if let Some(music_box) = &mut studio.music_box {
         changed |= music_box.poll();
     }
@@ -360,6 +377,17 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     let number = (1..=9).find(|n: &u8| Chord::parse(&n.to_string()).is_ok_and(|c| is(&c)));
     if let Some(number) = number {
         studio.recorder.send(Command::Choose(number));
+        return true;
+    }
+    // Follows the keyboard's own layout, since the numbers are not always in the same place.
+    let mut blurs = studio.keys.blur.iter();
+    if let Some((_, part)) = blurs.find(|(chord, _)| chord.matches_tx(event, tx)) {
+        if !tx.key_repeat() {
+            let showing = studio.feed.cover.toggle(*part);
+            studio
+                .recorder
+                .send(Command::Cover(showing, Instant::now()));
+        }
         return true;
     }
     if is(&studio.keys.tags) {
@@ -474,6 +502,14 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                     describe_music(&studio.music, &studio.config.keys),
                     theme.text_secondary,
                 ))
+                .child(line(
+                    describe_blur(&studio.blur, &studio.config.keys),
+                    if studio.blur.parts.is_empty() {
+                        theme.text_secondary
+                    } else {
+                        Color::srgb_u8(255, 205, 60)
+                    },
+                ))
                 .child(match (&studio.tag_box, &studio.music_box) {
                     (Some(tag_box), _) => tag_box.view(),
                     (None, Some(music_box)) => music_box.view(),
@@ -580,6 +616,30 @@ fn describe_music(music: &Playing, keys: &Keys) -> String {
             key(&keys.music_mode)
         ),
     }
+}
+
+/// Such as `Blurred: bottom, left`, with the keys that change it.
+fn describe_blur(showing: &Showing, keys: &Keys) -> String {
+    let now = match showing.parts.is_empty() {
+        true => "Blur off".into(),
+        false => {
+            let names: Vec<_> = showing.parts.iter().map(|part| part.name()).collect();
+            format!("Blurred: {}", names.join(", "))
+        }
+    };
+    let all = [
+        &keys.blur_top,
+        &keys.blur_bottom,
+        &keys.blur_right,
+        &keys.blur_left,
+        &keys.blur_all,
+    ];
+    let hints: Vec<_> = all
+        .iter()
+        .zip(Part::ALL)
+        .map(|(key, part)| format!("{}: {}", key.to_uppercase(), part.name()))
+        .collect();
+    format!("{now}      {}", hints.join("   "))
 }
 
 fn describe_sound(sound: &Sound) -> String {
@@ -694,6 +754,29 @@ mod tests {
         assert!(
             problem.starts_with("keys: clip = \"ctrl+nonsense\""),
             "{problem}"
+        );
+    }
+
+    #[test]
+    fn shifted_numbers_blur_instead_of_switching_sources() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let studio = Studio::with(Config::default()).unwrap();
+        let keys = &studio.keys;
+        for (chord, _) in &keys.blur {
+            assert!(chord.has(rune::ChordMod::Shift));
+        }
+        let cover = studio.feed.cover.clone();
+        let mut window = Runtime::new(studio, view, (960.0, 790.0), env);
+        window.frame(0.0);
+        cover.toggle(Part::Bottom);
+        cover.toggle(Part::Everything);
+        let line = describe_blur(&cover.showing(), &Keys::default());
+        assert!(
+            line.starts_with("Blurred: bottom, everything      SHIFT+5: top"),
+            "{line}"
         );
     }
 

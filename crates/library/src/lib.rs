@@ -170,8 +170,8 @@ impl Session {
         )
     }
 
-    /// Notes that music started, changed or stopped while recording.
-    pub fn note_music(&mut self, log: &EventLog, kind: &str, payload: Value) -> Result<()> {
+    /// Notes something that happened while recording, such as music starting.
+    pub fn note(&mut self, log: &EventLog, kind: &str, payload: Value) -> Result<()> {
         self.record(log, kind, payload)
     }
 
@@ -636,11 +636,11 @@ mod tests {
         let log = EventLog::in_memory().unwrap();
         let mut session = start(&log, Kind::Recording);
         let theme = json!({ "at_ms": 500, "song": "/m/theme.mp3", "volume": 25 });
-        session.note_music(&log, "music.started", theme).unwrap();
+        session.note(&log, "music.started", theme).unwrap();
         session.toggle_clip(&log, 1000, &[]).unwrap();
         session.toggle_clip(&log, 3000, &[]).unwrap();
         session
-            .note_music(&log, "music.stopped", json!({ "at_ms": 4000 }))
+            .note(&log, "music.stopped", json!({ "at_ms": 4000 }))
             .unwrap();
         session.toggle_clip(&log, 5000, &[]).unwrap();
         session.stop(&log, 8000).unwrap();
