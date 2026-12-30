@@ -195,6 +195,7 @@ mod tests {
             height: 1,
             stride: 4,
             code: "YUYV".into(),
+            hd_colors: false,
             data: vec![0; 4],
         };
         feed.set_latest(Some((0, Arc::new(frame))));

@@ -10,7 +10,7 @@ use v4l::Device;
 use v4l::buffer::{Flags as BufferFlags, Type};
 use v4l::capability::Flags;
 use v4l::context::{self, Node};
-use v4l::format::{Format, FourCC};
+use v4l::format::{Colorspace, FieldOrder, Format, FourCC};
 use v4l::fraction::Fraction;
 use v4l::frameinterval::FrameIntervalEnum;
 use v4l::framesize::FrameSizeEnum;
@@ -21,13 +21,18 @@ use v4l::video::capture::Parameters;
 
 use touchstone_core::Input;
 use v4l::control::{Control, Value};
-use v4l::v4l_sys::{V4L2_CID_MPEG_VIDEO_BITRATE, v4l2_audio};
+use v4l::v4l_sys::{V4L2_CID_MPEG_VIDEO_BITRATE, v4l2_audio, v4l2_format, v4l2_input};
 use v4l::v4l2::{self, vidioc};
 
-use crate::stream::Bytes;
+use crate::best_mode;
+use crate::stream::{Bytes, Repair};
 use crate::{
     DeviceProblem, DeviceScan, Frame, StreamChoice, VideoDevice, VideoFormat, VideoMode, usb,
 };
+
+/// From `v4l2_ycbcr_encoding`.
+const V4L2_YCBCR_ENC_DEFAULT: u32 = 0;
+const V4L2_YCBCR_ENC_709: u32 = 2;
 
 const STABLE_DIR: &str = "/dev/v4l/by-id";
 
@@ -84,7 +89,17 @@ fn read_modes(device: &Device, fourcc: FourCC) -> io::Result<Vec<VideoMode>> {
     if fourcc.repr == *b"MPEG" {
         return Ok(modes);
     }
-    for size in device.enum_framesizes(fourcc)? {
+    let sizes = device.enum_framesizes(fourcc).unwrap_or_default();
+    if sizes.is_empty() {
+        // Drivers for old television signals only know the size they use now.
+        let format = device.format()?;
+        modes.push(VideoMode {
+            width: format.width,
+            height: format.height,
+            max_fps: device.params().ok().and_then(|params| fps(params.interval)),
+        });
+    }
+    for size in sizes {
         // Some drivers give a range instead of a list. Report its largest size.
         let (width, height) = match size.size {
             FrameSizeEnum::Discrete(s) => (s.width, s.height),
@@ -131,31 +146,50 @@ fn find_stable_path(dir: &Path, device: &Path) -> Option<PathBuf> {
 pub struct Source {
     stream: Stream<'static>,
     format: Format,
+    hd_colors: bool,
     fps: f64,
 }
 
 impl Source {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        let device = Device::with_path(path)?;
+    pub fn open(choice: &StreamChoice) -> io::Result<Self> {
+        let device = Device::with_path(&choice.path)?;
+        pick_named_input(&device, choice.input)?;
 
         let mut formats = Vec::new();
         for format in device.enum_formats()? {
-            if Frame::can_decode(&format.fourcc.to_string()) {
-                formats.push((format.fourcc, read_modes(&device, format.fourcc)?));
+            let code = format.fourcc.to_string();
+            if Frame::can_decode(&code) {
+                formats.push(VideoFormat {
+                    modes: read_modes(&device, format.fourcc)?,
+                    description: format.description,
+                    code,
+                });
             }
         }
-        let (fourcc, mode) = best_mode(&formats).ok_or_else(|| {
+        let (code, mode) = best_mode(&formats).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "the device has no format we can read yet (MJPG or YUYV)",
+                "the device has no format we can read (MJPG, YUYV, UYVY, NV12 or YU12)",
             )
         })?;
+        let code = code.as_bytes().first_chunk().expect("codes have 4 letters");
 
         // The driver may adjust what we ask for, so keep what it says it chose.
-        let format = device.set_format(&Format::new(mode.width, mode.height, fourcc))?;
+        let mut wanted = Format::new(mode.width, mode.height, FourCC::new(code));
+        let mut format = device.set_format(&wanted)?;
+        if in_halves(format.field_order) {
+            wanted.field_order = FieldOrder::Interlaced;
+            format = device.set_format(&wanted)?;
+            if in_halves(format.field_order) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the device sends half pictures that this app cannot put together",
+                ));
+            }
+        }
         if let Some(fps) = mode.max_fps {
             // Only a preference: some drivers do not let you set the rate.
-            let _ = device.set_params(&Parameters::with_fps(fps.round() as u32));
+            let _ = device.set_params(&Parameters::with_fps(fps.min(60.0).round() as u32));
         }
 
         let agreed = device.params().ok().and_then(|params| fps(params.interval));
@@ -167,8 +201,18 @@ impl Source {
         Ok(Self {
             stream,
             format,
+            hd_colors: has_hd_colors(&device, &format),
             fps,
         })
+    }
+
+    /// What is wrong with its pictures, if anything.
+    pub fn repair(&self) -> Option<Repair> {
+        repair_for(
+            self.format.field_order,
+            self.format.width,
+            self.format.height,
+        )
     }
 
     pub fn fps(&self) -> f64 {
@@ -187,6 +231,7 @@ impl Source {
                 height: self.format.height,
                 stride: self.format.stride,
                 code: self.format.fourcc.to_string(),
+                hd_colors: self.hd_colors,
                 data: buffer[..used.min(buffer.len())].to_vec(),
             });
         }
@@ -265,16 +310,77 @@ fn choose_input(device: &Device, input: Input) -> io::Result<()> {
     }
 }
 
-/// Picks the largest size, then the highest frame rate at that size.
-fn best_mode(formats: &[(FourCC, Vec<VideoMode>)]) -> Option<(FourCC, &VideoMode)> {
-    formats
-        .iter()
-        .flat_map(|(fourcc, modes)| modes.iter().map(move |mode| (*fourcc, mode)))
-        .max_by(|(_, a), (_, b)| {
-            let area = |m: &VideoMode| u64::from(m.width) * u64::from(m.height);
-            let fps = |m: &VideoMode| m.max_fps.unwrap_or(0.0);
-            area(a).cmp(&area(b)).then(fps(a).total_cmp(&fps(b)))
-        })
+/// Whether each half of a picture arrives by itself.
+fn in_halves(order: FieldOrder) -> bool {
+    use FieldOrder::{Alternate, SequentialBT, SequentialTB};
+    matches!(order, SequentialTB | SequentialBT | Alternate)
+}
+
+/// Interlaced pictures need their halves pulled apart, and old television sizes have
+/// pixels that are not square.
+fn repair_for(order: FieldOrder, width: u32, height: u32) -> Option<Repair> {
+    let top_first = match order {
+        FieldOrder::InterlacedTB => Some(true),
+        FieldOrder::InterlacedBT => Some(false),
+        // Which half comes first then depends on the television system.
+        FieldOrder::Interlaced => Some(height != 480),
+        _ => None,
+    };
+    match top_first {
+        Some(top_first) => Some(Repair::Interlaced { top_first }),
+        None if (700..=768).contains(&width) && height <= 576 => Some(Repair::Shape),
+        None => None,
+    }
+}
+
+/// Follows what the driver says, and otherwise the rules it has to go by.
+fn has_hd_colors(device: &Device, format: &Format) -> bool {
+    // SAFETY: the request gets a pointer to the type it is defined with, which lives until
+    // it returns. All its fields are plain numbers, so any bytes in them are valid.
+    let encoding = unsafe {
+        let mut raw = v4l2_format {
+            type_: Type::VideoCapture as u32,
+            ..std::mem::zeroed()
+        };
+        let request = vidioc::VIDIOC_G_FMT;
+        match v4l2::ioctl(device.handle().fd(), request, (&raw mut raw).cast()) {
+            Ok(()) => raw.fmt.pix.__bindgen_anon_1.ycbcr_enc,
+            Err(_) => 0,
+        }
+    };
+    match encoding {
+        V4L2_YCBCR_ENC_DEFAULT => matches!(format.colorspace, Colorspace::Rec709),
+        encoding => encoding == V4L2_YCBCR_ENC_709,
+    }
+}
+
+/// Television sticks number their sockets differently, but name them alike. The usual
+/// choice leaves the device as it is.
+fn pick_named_input(device: &Device, wanted: Input) -> io::Result<()> {
+    if wanted == Input::default() {
+        return Ok(());
+    }
+    let plain = |name: &str| name.to_lowercase().replace(['-', ' ', '_'], "");
+    let fd = device.handle().fd();
+    for index in 0..32 {
+        // SAFETY: as in `choose_input`.
+        let found = unsafe {
+            let mut input: v4l2_input = std::mem::zeroed();
+            input.index = index;
+            v4l2::ioctl(fd, vidioc::VIDIOC_ENUMINPUT, (&raw mut input).cast()).map(|()| input)
+        };
+        let Ok(input) = found else { break };
+        let name: Vec<u8> = input.name.iter().copied().take_while(|c| *c != 0).collect();
+        if plain(&String::from_utf8_lossy(&name)).contains(&plain(wanted.name())) {
+            let mut index = index as std::ffi::c_int;
+            // SAFETY: as in `choose_input`.
+            return unsafe { v4l2::ioctl(fd, vidioc::VIDIOC_S_INPUT, (&raw mut index).cast()) };
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("the device has no {} input", wanted.name()),
+    ))
 }
 
 #[cfg(test)]
@@ -282,23 +388,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn best_mode_prefers_size_then_speed() {
-        let mode = |width, height, fps| VideoMode {
-            width,
-            height,
-            max_fps: Some(fps),
-        };
-        let formats = [
-            (
-                FourCC::new(b"MJPG"),
-                vec![mode(1280, 720, 30.0), mode(640, 480, 60.0)],
-            ),
-            (FourCC::new(b"YUYV"), vec![mode(1280, 720, 10.0)]),
-        ];
-        let (fourcc, best) = best_mode(&formats).unwrap();
-        assert_eq!(fourcc, FourCC::new(b"MJPG"));
-        assert_eq!((best.width, best.height), (1280, 720));
+    fn old_television_pictures_are_put_right() {
+        use FieldOrder::{Interlaced, InterlacedTB, Progressive};
+        let interlaced = |top_first| Some(Repair::Interlaced { top_first });
+        assert_eq!(repair_for(Interlaced, 720, 480), interlaced(false));
+        assert_eq!(repair_for(Interlaced, 720, 576), interlaced(true));
+        assert_eq!(repair_for(InterlacedTB, 1920, 1080), interlaced(true));
+        assert_eq!(repair_for(Progressive, 720, 480), Some(Repair::Shape));
+        assert_eq!(repair_for(Progressive, 640, 480), None);
+        assert_eq!(repair_for(Progressive, 1280, 720), None);
+        assert!(in_halves(FieldOrder::Alternate) && !in_halves(Interlaced));
     }
+
     use std::os::unix::fs::symlink;
 
     #[test]

@@ -25,8 +25,7 @@ Weekly Touchstone is young, and it is developed on Linux (CachyOS, KDE, Wayland)
 - **Linux** works.
 - **Windows** is planned. Video capture has not been written for it yet.
 - **Hauppauge HD PVR:** written from its Linux driver, but not tried on a real one yet.
-- **Formats:** devices that send MJPEG or YUYV video. NV12, which some capture cards use,
-  is not supported yet.
+- **HDR:** not supported. Cards that offer it also offer an ordinary picture, which is used.
 - **Keys** work while the window is focused. There are no global hotkeys yet.
 
 ## Quick start
@@ -86,6 +85,19 @@ clipping.
 
 A capture device uses its own sound. A webcam uses its own microphone, or your default
 sound input if it has none.
+
+### Which devices work
+
+Anything Linux supports by itself. If the box says **UVC**, or that it works on Windows, Mac
+and Linux **without a driver**, it should work here. Devices that need their maker's own
+driver do not. Names can be close: the Elgato HD60 S+ is a UVC device, and the HD60 S is not.
+
+To see what a device offers, run `touchstone devices`. The app uses the largest picture up to
+1920x1080, at its best speed. It reads MJPG, YUYV, UYVY, NV12 and YU12.
+
+Television sticks with composite or S-Video sockets work too, if Linux has a driver for them.
+Their picture is put together from its two halves and shown as 4:3. Add `input = "s-video"`
+or `input = "composite"` to the source to choose a socket, and `wide = true` for widescreen.
 
 ### Use older consoles with a Hauppauge HD PVR
 

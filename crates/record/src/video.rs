@@ -69,33 +69,10 @@ impl Recording {
         sound_rate: Option<u32>,
         encoder: &Encoder,
     ) -> io::Result<Self> {
-        let size = format!("{}x{}", sample.width, sample.height);
-        let rate = fps.to_string();
-        let (input, range): (Vec<&str>, _) = match sample.code.as_str() {
-            "MJPG" => (vec!["-f", "mjpeg", "-framerate", &rate], "pc"),
-            "YUYV" => (
-                vec![
-                    "-f",
-                    "rawvideo",
-                    "-pixel_format",
-                    "yuyv422",
-                    "-video_size",
-                    &size,
-                    "-framerate",
-                    &rate,
-                ],
-                "tv",
-            ),
-            other => {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!("cannot record {other} video yet"),
-                ));
-            }
-        };
-        // Webcam colors to the ones HD players expect.
+        let (input, range, matrix) = sample.ffmpeg_input().map_err(io::Error::other)?;
+        // The colors to the ones HD players expect.
         let filter = format!(
-            "scale=in_range={range}:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709"
+            "scale=in_range={range}:out_range=tv:in_color_matrix={matrix}:out_color_matrix=bt709"
         );
 
         let mut command = ffmpeg();
@@ -103,6 +80,7 @@ impl Recording {
             .stdin(Stdio::piped())
             .args(encoder.device_args())
             .args(input)
+            .args(["-framerate", &fps.to_string()])
             .args(["-i", "pipe:0"]);
 
         // FFmpeg has one stdin, which the video uses, so sound goes over connections that
@@ -337,7 +315,7 @@ fn write_frames(mut out: impl Write, frames: &Receiver<Message>, fps: f64) -> io
         };
         if let Some(frame) = &current {
             while written < until {
-                out.write_all(packed(frame).as_ref())?;
+                out.write_all(&frame.tight().map_err(io::Error::other)?)?;
                 written += 1;
             }
         }
@@ -347,20 +325,6 @@ fn write_frames(mut out: impl Write, frames: &Receiver<Message>, fps: f64) -> io
         }
     }
     out.flush()
-}
-
-/// The frame's bytes without padding at the end of rows, which FFmpeg does not expect.
-fn packed(frame: &Frame) -> std::borrow::Cow<'_, [u8]> {
-    if frame.code != "YUYV" {
-        return frame.data.as_slice().into();
-    }
-    let row = frame.width as usize * 2;
-    let stride = (frame.stride as usize).max(row);
-    let mut data = Vec::with_capacity(row * frame.height as usize);
-    for line in frame.data.chunks(stride).take(frame.height as usize) {
-        data.extend_from_slice(&line[..row.min(line.len())]);
-    }
-    data.into()
 }
 
 #[cfg(test)]
@@ -374,6 +338,7 @@ mod tests {
             height: 1,
             stride: 6,
             code: "YUYV".into(),
+            hd_colors: false,
             data: vec![value, value, value, value, 99, 99],
         })
     }
@@ -413,6 +378,7 @@ mod tests {
                 height: 180,
                 stride: 640,
                 code: "YUYV".into(),
+                hd_colors: false,
                 data: [luma, 128].repeat(320 * 180),
             })
         };
@@ -474,6 +440,7 @@ mod tests {
             height: 180,
             stride: 640,
             code: "YUYV".into(),
+            hd_colors: false,
             data: [16, 128].repeat(320 * 180),
         });
         let started = Instant::now();

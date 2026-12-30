@@ -43,6 +43,7 @@ mod tests {
             height: 2,
             stride: 8,
             code: "YUYV".into(),
+            hd_colors: false,
             data: vec![128; 16],
         };
         let saved = save(Some(&frame), Some(&dir)).unwrap();

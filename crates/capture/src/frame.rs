@@ -1,6 +1,9 @@
 //! A captured frame, and how to turn it into plain RGB.
 
+use std::borrow::Cow;
 use std::fmt;
+
+use crate::raw::{self, Layout};
 
 pub use image::{RgbImage, RgbaImage};
 
@@ -13,6 +16,9 @@ pub struct Frame {
     pub stride: u32,
     /// Four-letter code, such as `MJPG` or `YUYV`.
     pub code: String,
+    /// Whether raw colors follow the rules for high definition (BT.709) or the older ones
+    /// (BT.601). JPEG always uses the older ones.
+    pub hd_colors: bool,
     pub data: Vec<u8>,
 }
 
@@ -40,61 +46,58 @@ impl std::error::Error for DecodeError {}
 impl Frame {
     /// Whether `to_rgb` understands this four-letter format code.
     pub fn can_decode(code: &str) -> bool {
-        matches!(code, "MJPG" | "YUYV")
+        code == "MJPG" || Layout::of(code).is_some()
     }
 
     pub fn to_rgb(&self) -> Result<RgbImage, DecodeError> {
-        match self.code.as_str() {
-            "MJPG" => image::load_from_memory_with_format(&self.data, image::ImageFormat::Jpeg)
-                .map(|image| image.to_rgb8())
-                .map_err(DecodeError::Jpeg),
-            "YUYV" => self.yuyv_to_rgb(),
-            other => Err(DecodeError::UnsupportedFormat(other.to_string())),
-        }
+        self.to_rgba()
+            .map(|image| image::DynamicImage::ImageRgba8(image).into_rgb8())
     }
 
     /// The same picture with an opaque alpha channel, which is what the window draws.
     pub fn to_rgba(&self) -> Result<RgbaImage, DecodeError> {
-        self.to_rgb()
-            .map(|image| image::DynamicImage::ImageRgb8(image).into_rgba8())
-    }
-
-    /// YUYV packs two pixels into four bytes: Y0 U Y1 V.
-    fn yuyv_to_rgb(&self) -> Result<RgbImage, DecodeError> {
-        let (width, height) = (self.width as usize, self.height as usize);
-        let row_bytes = width.div_ceil(2) * 4;
-        let stride = (self.stride as usize).max(row_bytes);
-        // The last row does not need its padding.
-        let expected = match height {
-            0 => 0,
-            rows => stride * (rows - 1) + row_bytes,
-        };
-        if self.data.len() < expected {
-            return Err(DecodeError::TooShort {
-                expected,
-                actual: self.data.len(),
-            });
+        if let Some(layout) = Layout::of(&self.code) {
+            return raw::to_rgba(self, layout);
         }
-
-        Ok(RgbImage::from_fn(self.width, self.height, |x, y| {
-            let pair = y as usize * stride + (x as usize / 2) * 4;
-            let luma = self.data[pair + (x as usize % 2) * 2];
-            image::Rgb(yuv_to_rgb(luma, self.data[pair + 1], self.data[pair + 3]))
-        }))
+        if self.code != "MJPG" {
+            return Err(DecodeError::UnsupportedFormat(self.code.clone()));
+        }
+        image::load_from_memory_with_format(&self.data, image::ImageFormat::Jpeg)
+            .map(image::DynamicImage::into_rgba8)
+            .map_err(DecodeError::Jpeg)
     }
-}
 
-/// BT.601 limited range, the usual choice for webcams.
-fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
-    let y = 1.164 * (f32::from(y) - 16.0);
-    let u = f32::from(u) - 128.0;
-    let v = f32::from(v) - 128.0;
-    // Float to u8 casts clamp to 0..=255.
-    [
-        (y + 1.596 * v).round() as u8,
-        (y - 0.392 * u - 0.813 * v).round() as u8,
-        (y + 2.017 * u).round() as u8,
-    ]
+    /// The data without any padding between its rows.
+    pub fn tight(&self) -> Result<Cow<'_, [u8]>, DecodeError> {
+        match Layout::of(&self.code) {
+            Some(layout) => raw::tight(self, layout),
+            None => Ok(Cow::Borrowed(&self.data)),
+        }
+    }
+
+    /// How to tell FFmpeg what `tight` holds: arguments for the input, and the color range
+    /// and matrix.
+    pub fn ffmpeg_input(&self) -> Result<(Vec<String>, &'static str, &'static str), DecodeError> {
+        let format = match self.code.as_str() {
+            "MJPG" => return Ok((vec!["-f".into(), "mjpeg".into()], "pc", "bt601")),
+            "YUYV" => "yuyv422",
+            "UYVY" => "uyvy422",
+            "NV12" => "nv12",
+            "YU12" => "yuv420p",
+            other => return Err(DecodeError::UnsupportedFormat(other.into())),
+        };
+        let size = format!("{}x{}", self.width, self.height);
+        let input = [
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            format,
+            "-video_size",
+            &size,
+        ];
+        let matrix = if self.hd_colors { "bt709" } else { "bt601" };
+        Ok((input.map(String::from).into(), "tv", matrix))
+    }
 }
 
 #[cfg(test)]
@@ -107,6 +110,7 @@ mod tests {
             height,
             stride,
             code: "YUYV".into(),
+            hd_colors: false,
             data,
         }
     }
@@ -163,6 +167,7 @@ mod tests {
             height: 16,
             stride: 0,
             code: "MJPG".into(),
+            hd_colors: false,
             data: red_jpeg(),
         };
         assert_red(&frame.to_rgb().unwrap());
@@ -189,6 +194,7 @@ mod tests {
             height: 16,
             stride: 0,
             code: "MJPG".into(),
+            hd_colors: false,
             data,
         };
         assert_red(&frame.to_rgb().unwrap());

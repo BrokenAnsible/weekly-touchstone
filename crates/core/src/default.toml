@@ -14,7 +14,7 @@
 # audio = ""              # part of a sound input's name. Empty means the sound from the
 #                         # same device. A webcam without any uses your default input.
 #
-# For the Hauppauge HD PVR only:
+# For the Hauppauge HD PVR and television sticks:
 # input = "component"     # "component", "s-video" or "composite"
 # wide = false            # true for widescreen at 480i or 480p, instead of 4:3
 

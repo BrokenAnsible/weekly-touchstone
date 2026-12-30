@@ -29,6 +29,8 @@ pub const SOUND_RATE: u32 = 48_000;
 const WAITING_FRAMES: usize = 4;
 /// The box restarts by itself when the picture changes, which takes it a few seconds.
 const PATIENCE: Duration = Duration::from_secs(12);
+/// Makes whole pictures out of interlaced ones and leaves the others alone.
+const HALVES: &str = "bwdif=mode=send_field:deint=interlaced,";
 const LARGEST_PIECE: u64 = 32 * 1024 * 1024;
 
 /// Which device, and how to use it.
@@ -98,7 +100,7 @@ impl Session {
             .args(["-fflags", "+nobuffer+discardcorrupt", "-flags", "low_delay"])
             .args(["-probesize", "1000000", "-analyzeduration", "1500000"])
             .args(["-f", "mpegts", "-i", "pipe:0"])
-            .args(["-map", "0:v:0", "-vf", &fit(wide)])
+            .args(["-map", "0:v:0", "-vf", &format!("{HALVES}{}", shape(wide))])
             .args(["-fps_mode", "passthrough", "-c:v", "mjpeg", "-q:v", "3"])
             .args(["-map", "0:a:0", "-c:a", "pcm_s16le", "-ac", "2"])
             .args(["-ar", &SOUND_RATE.to_string()])
@@ -156,16 +158,164 @@ impl Drop for Session {
     }
 }
 
-/// Makes whole pictures out of interlaced ones, then fits them into the screen. Standard
+/// What a device gets wrong about its pictures.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Repair {
+    /// Two half pictures, taken after each other, are woven into one.
+    Interlaced { top_first: bool },
+    /// Only the shape is off.
+    Shape,
+}
+
+/// A device that sends single pictures which FFmpeg puts right on the way.
+pub struct Repaired {
+    frames: Receiver<Timed>,
+    fps: f64,
+    problem: Arc<Mutex<Option<io::Error>>>,
+    closing: Arc<AtomicBool>,
+    decoder: Child,
+}
+
+impl Repaired {
+    pub fn start(mut camera: impl Camera, repair: Repair, wide: bool) -> io::Result<Self> {
+        let first = camera.next_frame()?;
+        let began = Instant::now();
+        let (input, ..) = first.ffmpeg_input().map_err(io::Error::other)?;
+        let (halves, fps) = match repair {
+            Repair::Interlaced { top_first } => {
+                let order = if top_first { "tff" } else { "bff" };
+                let halves = format!("setfield={order},bwdif=mode=send_field:deint=all,");
+                (halves, camera.fps() * 2.0)
+            }
+            Repair::Shape => (String::new(), camera.fps()),
+        };
+        let mut decoder = ffmpeg()
+            .args(["-fflags", "+nobuffer", "-use_wallclock_as_timestamps", "1"])
+            .args(["-probesize", "32"])
+            .args(input)
+            // Not the real rate. FFmpeg rounds times to it, and the halves of a picture
+            // must not end up at the same one.
+            .args(["-framerate", "1000", "-i", "pipe:0"])
+            .args(["-vf", &format!("{halves}{}", shape(wide))])
+            .args(["-fps_mode", "passthrough", "-enc_time_base", "1:1000"])
+            .args(["-c:v", "mjpeg", "-q:v", "3"])
+            .args(["-flush_packets", "1", "-cluster_time_limit", "1"])
+            .args(["-f", "matroska", "pipe:1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut feed = decoder.stdin.take().expect("it was asked for");
+        let decoded = decoder.stdout.take().expect("it was asked for");
+        let problem = Arc::new(Mutex::new(None));
+        let closing = Arc::new(AtomicBool::new(false));
+        let (sender, frames) = mpsc::sync_channel(WAITING_FRAMES);
+
+        let (failed, stop) = (problem.clone(), closing.clone());
+        thread::spawn(move || {
+            let mut frame = first;
+            loop {
+                // A frame that is cut short would shift every one after it.
+                if let Ok(data) = frame.tight()
+                    && feed.write_all(&data).is_err()
+                {
+                    break;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                match camera.next_frame() {
+                    Ok(next) => frame = next,
+                    Err(error) => {
+                        *failed.lock().unwrap() = Some(error);
+                        break;
+                    }
+                }
+            }
+        });
+        thread::spawn(move || {
+            let mut pieces = Pieces::new(BufReader::with_capacity(1024 * 1024, decoded));
+            while let Ok(piece) = pieces.next() {
+                // The first one had time zero.
+                let captured = began + piece.time;
+                let frame = finished_frame(piece.data);
+                if let Err(TrySendError::Disconnected(_)) = sender.try_send((frame, captured)) {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            frames,
+            fps,
+            problem,
+            closing,
+            decoder,
+        })
+    }
+
+    pub fn fps(&self) -> f64 {
+        self.fps
+    }
+
+    pub fn next_frame(&mut self) -> io::Result<Timed> {
+        self.frames.recv_timeout(PATIENCE).map_err(|_| {
+            let problem = self.problem.lock().unwrap().take();
+            problem.unwrap_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the device stopped sending pictures",
+                )
+            })
+        })
+    }
+}
+
+impl Drop for Repaired {
+    fn drop(&mut self) {
+        self.closing.store(true, Ordering::Relaxed);
+        let _ = self.decoder.kill();
+        let _ = self.decoder.wait();
+    }
+}
+
+/// Where `Repaired` gets its pictures.
+pub trait Camera: Send + 'static {
+    fn fps(&self) -> f64;
+    fn next_frame(&mut self) -> io::Result<Frame>;
+}
+
+#[cfg(target_os = "linux")]
+impl Camera for crate::linux::Source {
+    fn fps(&self) -> f64 {
+        self.fps()
+    }
+
+    fn next_frame(&mut self) -> io::Result<Frame> {
+        self.next_frame()
+    }
+}
+
+/// Every frame that comes out of FFmpeg here is a JPEG of the same size.
+fn finished_frame(data: Vec<u8>) -> Frame {
+    Frame {
+        width: WIDTH,
+        height: HEIGHT,
+        stride: 0,
+        code: "MJPG".into(),
+        hd_colors: false,
+        data,
+    }
+}
+
+/// Fits pictures into the screen. Standard
 /// definition was made for 4:3 televisions, though its pixels say nothing about that.
-fn fit(wide: bool) -> String {
+fn shape(wide: bool) -> String {
     let across = match wide {
         true => format!("{WIDTH}"),
         false => format!("'if(lte(ih,576),{},{WIDTH})'", HEIGHT * 4 / 3),
     };
     format!(
-        "bwdif=mode=send_field:deint=interlaced,\
-         scale=w={across}:h={HEIGHT}:flags=bicubic:out_color_matrix=bt601:out_range=full,\
+        "scale=w={across}:h={HEIGHT}:flags=bicubic:out_color_matrix=bt601:out_range=full,\
          setsar=1,pad={WIDTH}:{HEIGHT}:-1:-1,format=yuvj422p"
     )
 }
@@ -287,13 +437,7 @@ fn broken() -> io::Error {
 fn send_picture(shared: &Shared, data: Vec<u8>, captured: Instant) {
     let mut video = shared.video.lock().unwrap();
     let Some(sender) = &*video else { return };
-    let frame = Frame {
-        width: WIDTH,
-        height: HEIGHT,
-        stride: 0,
-        code: "MJPG".into(),
-        data,
-    };
+    let frame = finished_frame(data);
     if let Err(TrySendError::Disconnected(_)) = sender.try_send((frame, captured)) {
         *video = None;
     }
@@ -352,6 +496,7 @@ pub fn sound_of(session: &Session) -> Receiver<Result<AudioChunk, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::{Rgba, RgbaImage};
     use std::process::Command;
     use touchstone_media::tool;
 
@@ -363,7 +508,7 @@ mod tests {
 
     fn stand_in_with(video: &str, sound: &str, more: &[&str], seconds: u32) -> Bytes {
         let mut child = Command::new(tool("ffmpeg"))
-            .args(["-loglevel", "error", "-re", "-f", "lavfi", "-i", video])
+            .args(["-loglevel", "quiet", "-re", "-f", "lavfi", "-i", video])
             .args(["-re", "-f", "lavfi", "-i", sound])
             .args(["-t", &seconds.to_string(), "-c:v", "libx264"])
             .args(["-preset", "ultrafast", "-g", "15"])
@@ -519,5 +664,71 @@ mod tests {
         assert_eq!(clock.when(ms(100), begin + ms(150)), begin + ms(150));
         let held_up = clock.when(ms(200), begin + ms(290));
         assert!(held_up - (begin + ms(200)) < ms(51));
+    }
+
+    /// A television stick showing a white bar that jumps every half picture.
+    struct Stick {
+        count: u32,
+        next: Instant,
+    }
+
+    impl Camera for Stick {
+        fn fps(&self) -> f64 {
+            30.0
+        }
+
+        fn next_frame(&mut self) -> io::Result<Frame> {
+            if self.count == 90 {
+                return Err(io::Error::other("unplugged"));
+            }
+            thread::sleep(self.next.saturating_duration_since(Instant::now()));
+            self.next += Duration::from_micros(33_333);
+            let halves = [self.count * 2, self.count * 2 + 1];
+            self.count += 1;
+            let picture = RgbaImage::from_fn(720, 480, |x, y| {
+                // The bottom half picture is the earlier one.
+                let half = halves[usize::from(y % 2 == 0)];
+                let white = x / 180 == half % 4;
+                Rgba([if white { 255 } else { 0 }, 0, 0, 255])
+            });
+            let empty = Frame {
+                code: "UYVY".into(),
+                data: Vec::new(),
+                ..finished_frame(Vec::new())
+            };
+            Ok(empty.redrawn(&picture).unwrap())
+        }
+    }
+
+    #[test]
+    fn a_television_stick_gets_whole_pictures() {
+        let stick = Stick {
+            count: 0,
+            next: Instant::now(),
+        };
+        let repair = Repair::Interlaced { top_first: false };
+        let mut pictures = Repaired::start(stick, repair, false).unwrap();
+        assert_eq!(pictures.fps(), 60.0);
+        let mut times = Vec::new();
+        let mut bars = Vec::new();
+        let problem = loop {
+            match pictures.next_frame() {
+                Ok((frame, captured)) => {
+                    let picture = frame.to_rgb().unwrap();
+                    assert_eq!(picture.dimensions(), (1920, 1080));
+                    assert!(picture.get_pixel(120, 540).0[0] < 40);
+                    let lit = |bar: &u32| picture.get_pixel(420 + bar * 360, 540).0[0] > 150;
+                    bars.extend((0..4).find(lit));
+                    times.push(captured);
+                }
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(problem.to_string(), "unplugged");
+        assert!(times.is_sorted() && times.len() > 30, "{}", times.len());
+        // A busy computer skips some. In the wrong order the bar would always step back.
+        let steps: Vec<u32> = bars.windows(2).map(|w| (w[1] + 4 - w[0]) % 4).collect();
+        let count = |step| steps.iter().filter(|other| **other == step).count();
+        assert!(count(1) > count(3) * 2, "{steps:?}");
     }
 }

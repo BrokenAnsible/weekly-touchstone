@@ -75,7 +75,7 @@ impl Source {
         let device = self.video_device()?;
         match device.sends_stream() {
             true => VideoSource::open_stream(&self.stream_choice(&device)),
-            false => VideoSource::open(&device.path),
+            false => VideoSource::open_camera(&self.stream_choice(&device)),
         }
     }
 

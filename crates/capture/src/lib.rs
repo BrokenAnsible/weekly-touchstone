@@ -8,6 +8,7 @@ mod audio;
 mod frame;
 #[cfg(target_os = "linux")]
 mod linux;
+mod raw;
 mod redraw;
 mod sources;
 mod stream;
@@ -35,14 +36,9 @@ pub struct VideoDevice {
 }
 
 impl VideoDevice {
-    /// The largest size it offers in a format we can read, with its highest frame rate.
+    /// The mode this app would use.
     pub fn best_mode(&self) -> Option<&VideoMode> {
-        let readable = self.formats.iter().filter(|f| Frame::can_decode(&f.code));
-        readable.flat_map(|format| &format.modes).max_by(|a, b| {
-            let area = |m: &VideoMode| u64::from(m.width) * u64::from(m.height);
-            let fps = |m: &VideoMode| m.max_fps.unwrap_or(0.0);
-            area(a).cmp(&area(b)).then(fps(a).total_cmp(&fps(b)))
-        })
+        best_mode(&self.formats).map(|(_, mode)| mode)
     }
 
     /// Whether it sends finished video with the sound inside, instead of single pictures.
@@ -62,6 +58,26 @@ impl VideoDevice {
             || self.stable_path.as_deref() == Some(wanted_path)
             || contains(&self.name, wanted)
     }
+}
+
+/// The largest picture up to 1920x1080, then the smoothest. Some cards also offer 4K, but
+/// only at half the speed.
+fn best_mode(formats: &[VideoFormat]) -> Option<(&str, &VideoMode)> {
+    const LARGEST: u64 = 1920 * 1080;
+    let readable = formats.iter().filter(|f| Frame::can_decode(&f.code));
+    readable
+        .flat_map(|format| format.modes.iter().map(|mode| (format.code.as_str(), mode)))
+        .max_by_key(|(code, mode)| {
+            let area = u64::from(mode.width) * u64::from(mode.height);
+            let size = match area <= LARGEST {
+                true => (true, area),
+                // If all of them are too large, the smallest is the least trouble.
+                false => (false, u64::MAX - area),
+            };
+            let speed = mode.max_fps.unwrap_or(0.0).round().min(60.0) as u32;
+            // Raw video has nothing taken away from it.
+            (size, speed, *code != "MJPG")
+        })
 }
 
 /// Looks for part of a name, whatever the capital letters.
@@ -135,19 +151,36 @@ pub struct VideoSource {
 enum Inner {
     #[cfg(target_os = "linux")]
     Camera(Box<linux::Source>),
+    /// A device whose pictures FFmpeg has to put right first.
+    Repaired(stream::Repaired),
     Stream(stream::Pictures),
 }
 
 impl VideoSource {
-    /// Opens the device at its largest supported size and starts it.
+    /// Opens the device at its best mode and starts it.
     pub fn open(device: &Path) -> io::Result<Self> {
+        Self::open_camera(&StreamChoice {
+            path: device.to_path_buf(),
+            input: Default::default(),
+            wide: false,
+        })
+    }
+
+    pub fn open_camera(choice: &StreamChoice) -> io::Result<Self> {
         #[cfg(target_os = "linux")]
-        return Ok(Self {
-            inner: Inner::Camera(Box::new(linux::Source::open(device)?)),
-        });
+        {
+            let camera = linux::Source::open(choice)?;
+            let inner = match camera.repair() {
+                Some(repair) => {
+                    Inner::Repaired(stream::Repaired::start(camera, repair, choice.wide)?)
+                }
+                None => Inner::Camera(Box::new(camera)),
+            };
+            Ok(Self { inner })
+        }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = device;
+            let _ = choice;
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "capturing is only built for Linux so far",
@@ -168,6 +201,7 @@ impl VideoSource {
         match &self.inner {
             #[cfg(target_os = "linux")]
             Inner::Camera(camera) => camera.fps(),
+            Inner::Repaired(pictures) => pictures.fps(),
             Inner::Stream(_) => stream::FPS,
         }
     }
@@ -182,6 +216,7 @@ impl VideoSource {
         match &mut self.inner {
             #[cfg(target_os = "linux")]
             Inner::Camera(camera) => Ok((camera.next_frame()?, Instant::now())),
+            Inner::Repaired(pictures) => pictures.next_frame(),
             Inner::Stream(pictures) => pictures.next_frame(),
         }
     }
@@ -233,5 +268,38 @@ mod tests {
         }
         assert!(!device.matches("Integrated Camera"));
         assert!(!device.matches("/dev/video"));
+    }
+
+    #[test]
+    fn full_hd_at_full_speed_beats_everything() {
+        let format = |code: &str, modes: &[(u32, u32, f64)]| VideoFormat {
+            code: code.into(),
+            description: String::new(),
+            modes: modes
+                .iter()
+                .map(|(width, height, fps)| VideoMode {
+                    width: *width,
+                    height: *height,
+                    max_fps: Some(*fps),
+                })
+                .collect(),
+        };
+        let best = |formats: &[VideoFormat]| {
+            let (code, mode) = best_mode(formats).unwrap();
+            (code.to_string(), mode.width, mode.max_fps.unwrap() as u32)
+        };
+        let webcam = [
+            format("MJPG", &[(1280, 720, 30.0), (640, 480, 60.0)]),
+            format("YUYV", &[(1280, 720, 10.0)]),
+        ];
+        assert_eq!(best(&webcam), ("MJPG".into(), 1280, 30));
+        let card = [
+            format("NV12", &[(3840, 2160, 30.0), (1920, 1080, 60.0)]),
+            format("P010", &[(1920, 1080, 60.0)]),
+            format("MJPG", &[(1920, 1080, 60.0)]),
+        ];
+        assert_eq!(best(&card), ("NV12".into(), 1920, 60));
+        let only_large = [format("NV12", &[(3840, 2160, 30.0), (2560, 1440, 60.0)])];
+        assert_eq!(best(&only_large), ("NV12".into(), 2560, 60));
     }
 }

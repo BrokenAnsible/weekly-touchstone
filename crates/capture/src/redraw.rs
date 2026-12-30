@@ -7,6 +7,7 @@ use image::RgbaImage;
 use jpeg_encoder::{ColorType, Encoder, EncodingError, SamplingFactor};
 
 use crate::Frame;
+use crate::raw::{self, Layout};
 
 /// High enough that nobody sees the picture was packed twice.
 const QUALITY: u8 = 93;
@@ -41,14 +42,19 @@ impl Frame {
                 let threads = thread::available_parallelism().map_or(1, |n| n.get().min(8));
                 (0, jpeg(picture, sampling(&self.data), threads)?)
             }
-            "YUYV" => (width.div_ceil(2) * 4, yuyv(picture)),
-            other => return Err(RedrawError::UnsupportedFormat(other.into())),
+            code => {
+                let unsupported = || RedrawError::UnsupportedFormat(code.into());
+                let layout = Layout::of(code).ok_or_else(unsupported)?;
+                let data = raw::from_rgba(picture, layout, self.hd_colors);
+                (layout.stride(width), data)
+            }
         };
         Ok(Self {
             width,
             height,
             stride,
             code: self.code.clone(),
+            hd_colors: self.hd_colors,
             data,
         })
     }
@@ -141,25 +147,6 @@ fn join(strips: &[Vec<u8>], height: usize, interval: usize) -> Option<Vec<u8>> {
     Some(joined)
 }
 
-/// BT.601 limited range, like the frames it replaces.
-fn yuyv(picture: &RgbaImage) -> Vec<u8> {
-    let width = picture.width() as usize;
-    let mut data = Vec::with_capacity(width.div_ceil(2) * 4 * picture.height() as usize);
-    for row in picture.chunks_exact(width * 4) {
-        for pair in row.chunks(8) {
-            let one = |at: usize| [0, 1, 2].map(|c| f32::from(pair[at + c]));
-            let left = one(0);
-            let right = if pair.len() == 8 { one(4) } else { left };
-            let light = |[r, g, b]: [f32; 3]| 16.0 + 0.257 * r + 0.504 * g + 0.098 * b;
-            let [r, g, b] = [0, 1, 2].map(|c| (left[c] + right[c]) / 2.0);
-            let u = 128.0 - 0.148 * r - 0.291 * g + 0.439 * b;
-            let v = 128.0 + 0.439 * r - 0.368 * g - 0.071 * b;
-            data.extend([light(left), u, light(right), v].map(|value| value.round() as u8));
-        }
-    }
-    data
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +165,7 @@ mod tests {
             height: 150,
             stride: 400,
             code: code.into(),
+            hd_colors: false,
             data,
         }
     }
