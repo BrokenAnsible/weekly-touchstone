@@ -172,7 +172,11 @@ impl Feed {
                     device: device.short_name(),
                     width,
                     height,
-                    code: frame.code.clone(),
+                    // What the device sends, not what we turn it into.
+                    code: match device.sends_stream() {
+                        true => "H.264".into(),
+                        false => frame.code.clone(),
+                    },
                     fps: f64::from(frames) / elapsed.as_secs_f64(),
                 });
                 waker();

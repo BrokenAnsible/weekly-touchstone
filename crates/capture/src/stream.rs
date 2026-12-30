@@ -27,6 +27,12 @@ pub const FPS: f64 = 60.0;
 pub const SOUND_RATE: u32 = 48_000;
 /// Frames that may wait before new ones are dropped.
 const WAITING_FRAMES: usize = 4;
+/// The same for finished video. A still picture takes so little data
+/// that many of them arrive at once.
+const WAITING_FINISHED: usize = 12;
+/// The driver only answers once it can fill the whole request, so ask for one of its own
+/// blocks. With more, a still picture arrives in jumps.
+pub const REQUEST: usize = 8 * 1024;
 /// The box restarts by itself when the picture changes, which takes it a few seconds.
 const PATIENCE: Duration = Duration::from_secs(12);
 /// Makes whole pictures out of interlaced ones and leaves the others alone.
@@ -104,6 +110,9 @@ impl Session {
             .args(["-fps_mode", "passthrough", "-c:v", "mjpeg", "-q:v", "3"])
             .args(["-map", "0:a:0", "-c:a", "pcm_s16le", "-ac", "2"])
             .args(["-ar", &SOUND_RATE.to_string()])
+            // The box sends its sound in large bundles. Do not hold the pictures back until the
+            // next one is there.
+            .args(["-max_interleave_delta", "1"])
             // Hand everything over at once instead of collecting it first.
             .args(["-flush_packets", "1", "-cluster_time_limit", "1"])
             .args(["-f", "matroska", "pipe:1"])
@@ -117,7 +126,7 @@ impl Session {
 
         let state = shared.clone();
         thread::spawn(move || {
-            let mut buffer = vec![0; 64 * 1024];
+            let mut buffer = vec![0; REQUEST];
             while !state.closing.load(Ordering::Relaxed) {
                 match bytes.read(&mut buffer) {
                     Ok(0) => break,
@@ -465,7 +474,7 @@ pub struct Pictures {
 
 impl Pictures {
     pub fn of(session: Arc<Session>) -> Self {
-        let (sender, frames) = mpsc::sync_channel(WAITING_FRAMES);
+        let (sender, frames) = mpsc::sync_channel(WAITING_FINISHED);
         *session.shared.video.lock().unwrap() = Some(sender);
         Self { frames, session }
     }
@@ -584,6 +593,80 @@ mod tests {
         assert!(sound.iter().count() > 0);
         let again = Session::join(&choice, |_| Err(io::ErrorKind::NotConnected.into()));
         assert_eq!(again.err().unwrap().kind(), io::ErrorKind::NotConnected);
+    }
+
+    /// The driver only answers once it can fill the whole request.
+    struct HoldsBack(Bytes);
+
+    impl Read for HoldsBack {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            match self.0.read_exact(buffer) {
+                Ok(()) => Ok(buffer.len()),
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
+                Err(error) => Err(error),
+            }
+        }
+    }
+
+    #[test]
+    fn a_still_menu_keeps_all_its_frames() {
+        let menu = "testsrc2=size=720x480:rate=60000/1001,tinterlace=interleave_top";
+        let more = [
+            "-flags",
+            "+ildct+ilme",
+            "-x264opts",
+            "tff=1:nal-hrd=cbr",
+            "-b:v",
+            "1M",
+            "-minrate",
+            "1M",
+            "-maxrate",
+            "1M",
+            "-bufsize",
+            "200k",
+        ];
+        let choice = choice("still menu", false);
+        let open = |_: &StreamChoice| Ok(Box::new(HoldsBack(stand_in(menu, &more, 8))) as Bytes);
+        let mut pictures = Pictures::of(Session::join(&choice, open).unwrap());
+        for _ in 0..30 {
+            pictures.next_frame().unwrap();
+        }
+        let since = Instant::now();
+        let mut count = 0;
+        while since.elapsed() < Duration::from_secs(3) {
+            pictures.next_frame().unwrap();
+            // Showing it takes time as well.
+            thread::sleep(Duration::from_millis(12));
+            count += 1;
+        }
+        assert!(count >= 130, "{count} frames in 3 seconds");
+    }
+
+    #[test]
+    fn pictures_do_not_wait_for_the_sound() {
+        let video = "testsrc2=size=720x480:rate=60000/1001,tinterlace=interleave_top";
+        let more = [
+            ["-flags", "+ildct+ilme"],
+            ["-tune", "zerolatency"],
+            ["-b:a", "64k"],
+            ["-pes_payload_size", "16000"],
+        ];
+        let choice = choice("bundled sound", false);
+        let open = |_: &StreamChoice| Ok(stand_in(video, more.as_flattened(), 9));
+        let mut pictures = Pictures::of(Session::join(&choice, open).unwrap());
+        for _ in 0..90 {
+            pictures.next_frame().unwrap();
+        }
+        let mut waits = Vec::new();
+        for _ in 0..180 {
+            let since = Instant::now();
+            pictures.next_frame().unwrap();
+            waits.push(since.elapsed());
+        }
+        // Held back pictures wait for 170 ms and more, about three times per second.
+        let long = Duration::from_millis(120);
+        let count = waits.iter().filter(|wait| **wait > long).count();
+        assert!(count <= 2, "{count} long waits in 3 seconds");
     }
 
     #[test]

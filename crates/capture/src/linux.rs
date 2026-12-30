@@ -25,7 +25,7 @@ use v4l::v4l_sys::{V4L2_CID_MPEG_VIDEO_BITRATE, v4l2_audio, v4l2_format, v4l2_in
 use v4l::v4l2::{self, vidioc};
 
 use crate::best_mode;
-use crate::stream::{Bytes, Repair};
+use crate::stream::{Bytes, REQUEST, Repair};
 use crate::{
     DeviceProblem, DeviceScan, Frame, StreamChoice, VideoDevice, VideoFormat, VideoMode, usb,
 };
@@ -279,7 +279,7 @@ pub fn open_stream(choice: &StreamChoice) -> io::Result<Bytes> {
             .read(true)
             .write(true)
             .open(&choice.path)?;
-        let mut first = vec![0; 64 * 1024];
+        let mut first = vec![0; REQUEST];
         match file.read(&mut first) {
             Ok(length) if length > 0 => {
                 first.truncate(length);
