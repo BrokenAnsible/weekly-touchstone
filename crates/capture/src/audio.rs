@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 
-use crate::contains;
+use crate::stream::{self, Session, StreamChoice};
+use crate::{contains, open_bytes};
 
 /// Small enough to feel immediate, large enough not to stutter.
 const BUFFER_FRAMES: u32 = 512;
@@ -35,6 +36,8 @@ pub enum SoundChoice {
     /// The one built into this USB device.
     #[cfg(target_os = "linux")]
     Usb(std::path::PathBuf),
+    /// The one inside the video that this device sends.
+    Stream(StreamChoice),
 }
 
 /// An open input, already sending sound.
@@ -43,13 +46,29 @@ pub struct AudioSource {
     /// Samples per second, for each side.
     pub rate: u32,
     chunks: Receiver<Result<AudioChunk, String>>,
-    _stream: OpenStream,
+    open: Open,
+}
+
+/// Whatever has to stay open for the sound to keep coming.
+#[allow(dead_code)] // Only held until it is dropped.
+enum Open {
+    Input(OpenStream),
+    Stream(Arc<Session>),
 }
 
 impl AudioSource {
     pub fn open(choice: &SoundChoice) -> io::Result<Self> {
         let missing = |message| io::Error::new(io::ErrorKind::NotFound, message);
         let device = match choice {
+            SoundChoice::Stream(choice) => {
+                let session = Session::join(choice, open_bytes)?;
+                return Ok(Self {
+                    name: "sound from the same device".into(),
+                    rate: stream::SOUND_RATE,
+                    chunks: stream::sound_of(&session),
+                    open: Open::Stream(session),
+                });
+            }
             SoundChoice::Default => cpal::default_host()
                 .default_input_device()
                 .ok_or_else(|| missing("no sound input found".into()))?,
@@ -90,8 +109,17 @@ impl AudioSource {
             name,
             rate: config.sample_rate,
             chunks,
-            _stream: OpenStream(Some(stream)),
+            open: Open::Input(OpenStream(Some(stream))),
         })
+    }
+
+    /// Opens the speakers to listen along.
+    pub fn monitor(&self) -> io::Result<Monitor> {
+        match &self.open {
+            Open::Input(_) => Monitor::open(self.rate),
+            // This arrives in larger pieces, so it takes more reserve not to stutter.
+            Open::Stream(_) => Monitor::with(self.rate, STEADY_BUFFER_FRAMES, 120),
+        }
     }
 
     /// Waits for sound. `None` means none arrived in time, which is not an error.

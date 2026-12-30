@@ -172,7 +172,7 @@ impl MusicBox {
 }
 
 /// The rows on show, keeping the chosen one among them.
-fn visible(index: usize, count: usize) -> std::ops::Range<usize> {
+pub fn visible(index: usize, count: usize) -> std::ops::Range<usize> {
     let first = index
         .saturating_sub(ROWS / 2)
         .min(count.saturating_sub(ROWS));

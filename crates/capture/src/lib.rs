@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 mod audio;
 mod frame;
@@ -9,14 +10,16 @@ mod frame;
 mod linux;
 mod redraw;
 mod sources;
+mod stream;
 #[cfg(target_os = "linux")]
 mod usb;
 
 pub use audio::{AudioChunk, AudioSource, Monitor, SoundChoice, sound_inputs};
 pub use frame::{DecodeError, Frame, RgbImage, RgbaImage};
 pub use sources::{Source, guess_kind, sources};
+pub use stream::StreamChoice;
 #[cfg(target_os = "linux")]
-pub use usb::{UsbDevice, usb_devices};
+pub use usb::{OffSwitch, UsbDevice, usb_devices};
 
 /// One device that can deliver video, such as a webcam or a capture card.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +43,16 @@ impl VideoDevice {
             let fps = |m: &VideoMode| m.max_fps.unwrap_or(0.0);
             area(a).cmp(&area(b)).then(fps(a).total_cmp(&fps(b)))
         })
+    }
+
+    /// Whether it sends finished video with the sound inside, instead of single pictures.
+    pub fn sends_stream(&self) -> bool {
+        self.formats.iter().any(|format| format.code == "MPEG")
+    }
+
+    /// Whether this app can use it.
+    pub fn is_usable(&self) -> bool {
+        self.best_mode().is_some() || self.sends_stream()
     }
 
     /// Whether `wanted` is this device's path or part of its name.
@@ -116,8 +129,13 @@ pub fn scan_video_devices() -> io::Result<DeviceScan> {
 
 /// An open device, already sending video.
 pub struct VideoSource {
+    inner: Inner,
+}
+
+enum Inner {
     #[cfg(target_os = "linux")]
-    inner: linux::Source,
+    Camera(Box<linux::Source>),
+    Stream(stream::Pictures),
 }
 
 impl VideoSource {
@@ -125,7 +143,7 @@ impl VideoSource {
     pub fn open(device: &Path) -> io::Result<Self> {
         #[cfg(target_os = "linux")]
         return Ok(Self {
-            inner: linux::Source::open(device)?,
+            inner: Inner::Camera(Box::new(linux::Source::open(device)?)),
         });
         #[cfg(not(target_os = "linux"))]
         {
@@ -137,29 +155,56 @@ impl VideoSource {
         }
     }
 
+    /// Opens a device that sends finished video.
+    pub fn open_stream(choice: &StreamChoice) -> io::Result<Self> {
+        let session = stream::Session::join(choice, open_bytes)?;
+        Ok(Self {
+            inner: Inner::Stream(stream::Pictures::of(session)),
+        })
+    }
+
     /// Frames per second the device agreed to.
     pub fn fps(&self) -> f64 {
-        #[cfg(target_os = "linux")]
-        return self.inner.fps();
-        #[cfg(not(target_os = "linux"))]
-        unreachable!("`open` always fails here")
+        match &self.inner {
+            #[cfg(target_os = "linux")]
+            Inner::Camera(camera) => camera.fps(),
+            Inner::Stream(_) => stream::FPS,
+        }
     }
 
     /// Waits for the next undamaged frame.
     pub fn next_frame(&mut self) -> io::Result<Frame> {
-        #[cfg(target_os = "linux")]
-        return self.inner.next_frame();
-        #[cfg(not(target_os = "linux"))]
-        unreachable!("`open` always fails here")
+        self.next_timed_frame().map(|(frame, _)| frame)
+    }
+
+    /// The next frame, and when it was captured.
+    pub fn next_timed_frame(&mut self) -> io::Result<(Frame, Instant)> {
+        match &mut self.inner {
+            #[cfg(target_os = "linux")]
+            Inner::Camera(camera) => Ok((camera.next_frame()?, Instant::now())),
+            Inner::Stream(pictures) => pictures.next_frame(),
+        }
+    }
+}
+
+fn open_bytes(choice: &StreamChoice) -> io::Result<stream::Bytes> {
+    #[cfg(target_os = "linux")]
+    return linux::open_stream(choice);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = choice;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "capturing is only built for Linux so far",
+        ))
     }
 }
 
 /// Webcams start dark while they adjust exposure, so a still skips the first frames.
 const WARM_UP_FRAMES: usize = 15;
 
-/// Opens the device just long enough to capture one frame.
-pub fn capture_frame(device: &Path) -> io::Result<Frame> {
-    let mut source = VideoSource::open(device)?;
+/// Captures one frame from a device that was just opened.
+pub fn capture_frame(mut source: VideoSource) -> io::Result<Frame> {
     for _ in 0..WARM_UP_FRAMES {
         source.next_frame()?;
     }

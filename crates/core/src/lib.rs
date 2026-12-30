@@ -3,6 +3,6 @@
 mod config;
 
 pub use config::{
-    Audio, Config, ConfigError, EncoderChoice, Folders, Keys, Kind, Music, MusicMode, Recording,
-    Source, VOLUMES, Video, save_sources,
+    Audio, Config, ConfigError, EncoderChoice, Folders, Input, Keys, Kind, Music, MusicMode,
+    Recording, Source, VOLUMES, Video, save_sources,
 };

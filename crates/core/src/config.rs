@@ -35,6 +35,30 @@ pub struct Source {
     pub kind: Kind,
     pub video: String,
     pub audio: String,
+    /// Only for boxes with several inputs, such as the Hauppauge HD PVR.
+    pub input: Input,
+    /// Whether a console on such a box plays in widescreen at standard definition.
+    pub wide: bool,
+}
+
+/// Which sockets a box with several inputs should use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Input {
+    #[default]
+    Component,
+    SVideo,
+    Composite,
+}
+
+impl Input {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Component => "component",
+            Self::SVideo => "s-video",
+            Self::Composite => "composite",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -72,6 +96,7 @@ pub struct Audio {
 pub struct Folders {
     recordings: String,
     screenshots: String,
+    overlays: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -211,6 +236,8 @@ pub struct Keys {
     pub next_song: String,
     pub softer: String,
     pub louder: String,
+    pub overlay: String,
+    pub overlay_place: String,
     pub blur_top: String,
     pub blur_bottom: String,
     pub blur_right: String,
@@ -232,6 +259,8 @@ impl Default for Keys {
             next_song: "n".into(),
             softer: "-".into(),
             louder: "=".into(),
+            overlay: "p".into(),
+            overlay_place: "shift+p".into(),
             blur_top: "shift+5".into(),
             blur_bottom: "shift+6".into(),
             blur_right: "shift+7".into(),
@@ -243,7 +272,7 @@ impl Default for Keys {
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 16] {
+    pub fn all(&self) -> [(&'static str, &str); 18] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -256,6 +285,8 @@ impl Keys {
             ("next_song", &self.next_song),
             ("softer", &self.softer),
             ("louder", &self.louder),
+            ("overlay", &self.overlay),
+            ("overlay_place", &self.overlay_place),
             ("blur_top", &self.blur_top),
             ("blur_bottom", &self.blur_bottom),
             ("blur_right", &self.blur_right),
@@ -273,6 +304,15 @@ impl Folders {
 
     pub fn screenshots(&self) -> Option<PathBuf> {
         choose(&self.screenshots, dirs::picture_dir(), "Pictures")
+    }
+
+    /// Pictures to lay over the game. Next to the screenshots unless set.
+    pub fn overlays(&self) -> Option<PathBuf> {
+        let pictures = choose(&self.overlays, dirs::picture_dir(), "Pictures")?;
+        Some(match self.overlays.is_empty() {
+            true => pictures.join("overlays"),
+            false => pictures,
+        })
     }
 }
 
@@ -409,6 +449,12 @@ pub fn save_sources(path: &Path, sources: &BTreeMap<u8, Source>) -> Result<(), C
         table["kind"] = value(source.kind.name());
         table["video"] = value(&source.video);
         table["audio"] = value(&source.audio);
+        if source.input != Input::default() {
+            table["input"] = value(source.input.name());
+        }
+        if source.wide {
+            table["wide"] = value(true);
+        }
         all.insert(&number.to_string(), Item::Table(table));
     }
     file.insert("sources", Item::Table(all));
@@ -483,6 +529,8 @@ mod tests {
             kind: Kind::Capture,
             video: "USB \"HD\" Video".into(),
             audio: String::new(),
+            input: Input::SVideo,
+            wide: true,
         };
         let sources = BTreeMap::from([(1, source)]);
         save_sources(&path, &sources).unwrap();

@@ -1,9 +1,10 @@
 //! Linux devices, through V4L2.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use v4l::Device;
 use v4l::buffer::{Flags as BufferFlags, Type};
@@ -18,7 +19,15 @@ use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
 use v4l::video::capture::Parameters;
 
-use crate::{DeviceProblem, DeviceScan, Frame, VideoDevice, VideoFormat, VideoMode, usb};
+use touchstone_core::Input;
+use v4l::control::{Control, Value};
+use v4l::v4l_sys::{V4L2_CID_MPEG_VIDEO_BITRATE, v4l2_audio};
+use v4l::v4l2::{self, vidioc};
+
+use crate::stream::Bytes;
+use crate::{
+    DeviceProblem, DeviceScan, Frame, StreamChoice, VideoDevice, VideoFormat, VideoMode, usb,
+};
 
 const STABLE_DIR: &str = "/dev/v4l/by-id";
 
@@ -71,6 +80,10 @@ fn read_device(node: &Node) -> io::Result<Option<VideoDevice>> {
 
 fn read_modes(device: &Device, fourcc: FourCC) -> io::Result<Vec<VideoMode>> {
     let mut modes = Vec::new();
+    // Boxes that send finished video follow the console, so they have no list of sizes.
+    if fourcc.repr == *b"MPEG" {
+        return Ok(modes);
+    }
     for size in device.enum_framesizes(fourcc)? {
         // Some drivers give a range instead of a list. Report its largest size.
         let (width, height) = match size.size {
@@ -181,6 +194,74 @@ impl Source {
             io::ErrorKind::InvalidData,
             "the device only sent damaged frames",
         ))
+    }
+}
+
+/// The most the HD PVR can do. Twice what it does by itself.
+const STREAM_BITS: i64 = 13_500_000;
+/// After stopping, the box needs about 4 seconds before it can start again.
+const RESTART_TIME: Duration = Duration::from_secs(8);
+
+/// Sets the box up and waits until video arrives.
+pub fn open_stream(choice: &StreamChoice) -> io::Result<Bytes> {
+    let device = Device::with_path(&choice.path)?;
+    let deadline = Instant::now() + RESTART_TIME;
+    // It is busy for a moment after it was used.
+    while let Err(error) = choose_input(&device, choice.input) {
+        if error.kind() != io::ErrorKind::ResourceBusy || Instant::now() > deadline {
+            return Err(error);
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    // Only a preference, since it also works at its usual quality.
+    let _ = device.set_control(Control {
+        id: V4L2_CID_MPEG_VIDEO_BITRATE,
+        value: Value::Integer(STREAM_BITS),
+    });
+    let no_picture = || {
+        let input = choice.input.name();
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            format!(
+                "it is connected, but nothing comes in through its {input} input. Is the console on?"
+            ),
+        )
+    };
+    loop {
+        // The driver only knows the size of the picture if there is one.
+        device.format().map_err(|_| no_picture())?;
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&choice.path)?;
+        let mut first = vec![0; 64 * 1024];
+        match file.read(&mut first) {
+            Ok(length) if length > 0 => {
+                first.truncate(length);
+                return Ok(Box::new(io::Cursor::new(first).chain(file)));
+            }
+            _ if Instant::now() > deadline => return Err(no_picture()),
+            _ => thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+fn choose_input(device: &Device, input: Input) -> io::Result<()> {
+    // The component sockets have their sound next to them on the back. The others are on
+    // the front, and so is theirs.
+    let (mut video, sound): (std::ffi::c_int, u32) = match input {
+        Input::Component => (0, 0),
+        Input::SVideo => (1, 1),
+        Input::Composite => (2, 1),
+    };
+    let fd = device.handle().fd();
+    // SAFETY: both requests get a pointer to the type they are defined with, which lives
+    // until they return. An all-zero `v4l2_audio` is valid, since it is plain numbers.
+    unsafe {
+        let mut audio: v4l2_audio = std::mem::zeroed();
+        audio.index = sound;
+        v4l2::ioctl(fd, vidioc::VIDIOC_S_INPUT, (&raw mut video).cast())?;
+        v4l2::ioctl(fd, vidioc::VIDIOC_S_AUDIO, (&raw mut audio).cast())
     }
 }
 

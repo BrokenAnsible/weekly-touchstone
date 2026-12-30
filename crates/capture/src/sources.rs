@@ -2,10 +2,11 @@
 
 use std::io;
 
-use touchstone_core::{Config, Kind};
+use touchstone_core::{Config, Input, Kind};
 
 use crate::{
-    AudioSource, SoundChoice, VideoDevice, contains, find_video_device, scan_video_devices,
+    AudioSource, SoundChoice, StreamChoice, VideoDevice, VideoSource, contains, find_video_device,
+    scan_video_devices,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +18,8 @@ pub struct Source {
     video: String,
     /// Part of the input's name, or empty for the usual choice.
     audio: String,
+    input: Input,
+    wide: bool,
 }
 
 /// The sources in the config file, or whatever is connected if it has none.
@@ -31,6 +34,8 @@ pub fn sources(config: &Config) -> io::Result<Vec<Source>> {
             kind: source.kind,
             video: source.video.clone(),
             audio: source.audio.clone(),
+            input: source.input,
+            wide: source.wide,
         });
         return Ok(sources.collect());
     }
@@ -41,10 +46,12 @@ pub fn sources(config: &Config) -> io::Result<Vec<Source>> {
             kind: Kind::Webcam,
             video: config.video.device.clone(),
             audio: config.audio.device.clone(),
+            input: Input::default(),
+            wide: false,
         }]);
     }
     let devices = scan_video_devices()?.devices;
-    let usable = devices.iter().filter(|device| device.best_mode().is_some());
+    let usable = devices.iter().filter(|device| device.is_usable());
     Ok(usable
         .zip(1..=9)
         .map(|(device, number)| Source {
@@ -53,6 +60,8 @@ pub fn sources(config: &Config) -> io::Result<Vec<Source>> {
             kind: guess_kind(device),
             video: device.path.to_string_lossy().into(),
             audio: config.audio.device.clone(),
+            input: Input::default(),
+            wide: false,
         })
         .collect())
 }
@@ -62,13 +71,33 @@ impl Source {
         find_video_device(&self.video)
     }
 
+    pub fn open_video(&self) -> io::Result<VideoSource> {
+        let device = self.video_device()?;
+        match device.sends_stream() {
+            true => VideoSource::open_stream(&self.stream_choice(&device)),
+            false => VideoSource::open(&device.path),
+        }
+    }
+
+    fn stream_choice(&self, device: &VideoDevice) -> StreamChoice {
+        StreamChoice {
+            path: device.path.clone(),
+            input: self.input,
+            wide: self.wide,
+        }
+    }
+
     /// Works out where the sound should come from. A capture device's sound is its own.
     /// If that is missing, using a microphone instead would only hide the problem.
     pub fn sound_choice(&self) -> io::Result<SoundChoice> {
         if !self.audio.is_empty() {
             return Ok(SoundChoice::Named(self.audio.clone()));
         }
-        let own = self.video_device()?.own_sound();
+        let device = self.video_device()?;
+        if device.sends_stream() {
+            return Ok(SoundChoice::Stream(self.stream_choice(&device)));
+        }
+        let own = device.own_sound();
         match (own, self.kind) {
             (Some(own), _) => Ok(own),
             (None, Kind::Webcam) => Ok(SoundChoice::Default),
@@ -77,6 +106,15 @@ impl Source {
                 format!("{} has no sound of its own", self.name),
             )),
         }
+    }
+
+    /// Switches inside the device that keep its own sound off.
+    #[cfg(target_os = "linux")]
+    pub fn off_switches(&self) -> Vec<crate::OffSwitch> {
+        let device = self.video_device().ok().filter(|_| self.audio.is_empty());
+        let usb = device.and_then(|device| crate::usb::of_video(&device.path));
+        usb.map(|usb| crate::usb::off_switches(&usb))
+            .unwrap_or_default()
     }
 
     pub fn open_sound(&self) -> io::Result<AudioSource> {
@@ -108,8 +146,9 @@ impl VideoDevice {
 
 /// Capture devices and webcams look the same to the computer, so this can be wrong.
 pub fn guess_kind(device: &VideoDevice) -> Kind {
-    const HINTS: [&str; 9] = [
+    const HINTS: [&str; 10] = [
         "capture",
+        "hauppauge",
         "hdmi",
         "cam link",
         "elgato",

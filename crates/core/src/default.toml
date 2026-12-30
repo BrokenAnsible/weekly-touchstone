@@ -13,12 +13,19 @@
 # video = "USB3.0 HD"     # part of the device's name, or its path
 # audio = ""              # part of a sound input's name. Empty means the sound from the
 #                         # same device. A webcam without any uses your default input.
+#
+# For the Hauppauge HD PVR only:
+# input = "component"     # "component", "s-video" or "composite"
+# wide = false            # true for widescreen at 480i or 480p, instead of 4:3
 
 [folders]
 # Empty means a `weekly-touchstone` folder inside your Videos or Pictures folder.
 # A path can start with ~ for your home folder.
 recordings = ""
 screenshots = ""
+# PNG and SVG pictures to lay over the game. Empty means an `overlays` folder inside
+# Pictures/weekly-touchstone.
+overlays = ""
 
 [recording]
 # "auto" picks the best one that works. Or choose "nvenc", "vaapi" or "x264".
@@ -63,6 +70,8 @@ music_mode = "shift+b"
 next_song = "n"
 softer = "-"
 louder = "="
+overlay = "p"
+overlay_place = "shift+p"
 blur_top = "shift+5"
 blur_bottom = "shift+6"
 blur_right = "shift+7"

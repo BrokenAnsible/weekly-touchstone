@@ -19,6 +19,30 @@ opt-level = 3
 [profile.dev.package.jpeg-encoder]
 opt-level = 3
 
+[profile.dev.package.touchstone-overlay]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.resvg]
+opt-level = 3
+
+[profile.dev.package.usvg]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
 # Debug info for Rune's many crates only slows the build down.
 [profile.dev.package."*"]
 debug = false

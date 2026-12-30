@@ -66,7 +66,7 @@ fn usable() -> io::Result<Vec<VideoDevice>> {
     let (good, unread): (Vec<_>, Vec<_>) = scan
         .devices
         .into_iter()
-        .partition(|device| device.best_mode().is_some());
+        .partition(|device| device.is_usable());
     for device in unread {
         let codes: Vec<_> = device.formats.iter().map(|f| f.code.as_str()).collect();
         println!(
@@ -126,7 +126,7 @@ fn plan(devices: &[VideoDevice], before: &Sources, ask: &mut impl Ask) -> Source
                 name,
                 kind,
                 video: identify(device, devices),
-                audio: String::new(),
+                ..Source::default()
             },
         );
     }
@@ -134,6 +134,9 @@ fn plan(devices: &[VideoDevice], before: &Sources, ask: &mut impl Ask) -> Source
 }
 
 fn describe(device: &VideoDevice) -> String {
+    if device.sends_stream() {
+        return format!("{}, the size depends on the console", device.short_name());
+    }
     let mode = device.best_mode();
     let size = mode.map_or("unknown size".into(), |mode| match mode.max_fps {
         Some(fps) => format!("{}x{} at {fps:.0} fps", mode.width, mode.height),
@@ -143,6 +146,9 @@ fn describe(device: &VideoDevice) -> String {
 }
 
 fn describe_sound(device: &VideoDevice, kind: Kind) -> &'static str {
+    if device.sends_stream() {
+        return "Its sound comes with the picture.";
+    }
     match (device.own_sound(), kind) {
         (Some(_), _) => "Its sound comes from the same device.",
         (None, Kind::Webcam) => "It has no microphone, so I will use your default sound input.",
@@ -193,7 +199,7 @@ fn replug(known: &[VideoDevice], ask: &mut impl Ask) -> io::Result<Option<VideoD
         let now = scan_video_devices()?.devices;
         let back = now
             .into_iter()
-            .find(|device| device.best_mode().is_some() && !before.contains(&device.path));
+            .find(|device| device.is_usable() && !before.contains(&device.path));
         if let Some(device) = back {
             println!("Found it: {}", describe(&device));
             if known.iter().any(|other| other.name == device.name) {

@@ -5,6 +5,7 @@ mod clips;
 mod feed;
 mod music_box;
 mod news;
+mod placing;
 mod recorder;
 mod screenshot;
 mod selector;
@@ -13,12 +14,14 @@ mod tag_box;
 mod viewer;
 mod viewer_screen;
 
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 use feed::{Feed, Status};
 use music_box::{Choice, MusicBox};
 use news::News;
+use placing::{Picked, PictureBox, Placed, Placing};
 use recorder::{Command, Progress, Recorder};
 use rune::tok::{self, type_};
 use rune::{AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, el, row, text};
@@ -30,6 +33,7 @@ use touchstone_core::{Config, Keys};
 use touchstone_cover::{Cover, Part, Showing};
 use touchstone_library::Kind;
 use touchstone_music::{Deck, Playing, title};
+use touchstone_overlay::{Showing as OverlayShowing, pictures};
 use viewer_screen::ViewerScreen;
 
 const MESSAGE_SECONDS: f64 = 5.0;
@@ -55,6 +59,10 @@ struct Studio {
     tag_box: Option<TagBox>,
     /// Open while a song is being chosen.
     music_box: Option<MusicBox>,
+    /// Open while an overlay is being chosen.
+    picture_box: Option<PictureBox>,
+    /// While an overlay is being moved.
+    placing: Option<Placing>,
 
     // What the window last showed, so it only rebuilds when something changes.
     status: Status,
@@ -64,6 +72,7 @@ struct Studio {
     tags: Vec<String>,
     music: Playing,
     blur: Showing,
+    overlay: Option<OverlayShowing>,
     message: Option<Message>,
 }
 
@@ -87,6 +96,8 @@ struct Bindings {
     next_song: Chord,
     softer: Chord,
     louder: Chord,
+    overlay: Chord,
+    overlay_place: Chord,
     blur: [(Chord, Part); 5],
 }
 
@@ -107,6 +118,8 @@ impl Bindings {
             next_song: chord("next_song", &keys.next_song)?,
             softer: chord("softer", &keys.softer)?,
             louder: chord("louder", &keys.louder)?,
+            overlay: chord("overlay", &keys.overlay)?,
+            overlay_place: chord("overlay_place", &keys.overlay_place)?,
             blur: [
                 (chord("blur_top", &keys.blur_top)?, Part::Top),
                 (chord("blur_bottom", &keys.blur_bottom)?, Part::Bottom),
@@ -167,12 +180,15 @@ impl Studio {
             viewer: None,
             tag_box: None,
             music_box: None,
+            picture_box: None,
+            placing: None,
             status: Status::Starting,
             source: 0,
             progress: None,
             meter: Meter::default(),
             tags: Vec::new(),
             blur: Showing::default(),
+            overlay: None,
             message: None,
         })
     }
@@ -251,6 +267,78 @@ impl Studio {
     }
 }
 
+impl Studio {
+    /// Takes the overlay off, or puts one on. With only one there is nothing to ask.
+    fn toggle_overlay(&mut self) {
+        if self.feed.overlay.showing().is_some() {
+            self.feed.overlay.hide();
+            self.recorder.send(Command::OverlayHidden(Instant::now()));
+            return;
+        }
+        let Some(folder) = self.config.folders.overlays() else {
+            self.news.say("Could not find your Pictures folder");
+            return;
+        };
+        match pictures(&folder) {
+            Err(error) => self.news.say(format!("{}: {error}", folder.display())),
+            Ok(mut found) if found.len() < 2 => match found.pop() {
+                Some(picture) => self.show_overlay(&picture),
+                None => self.news.say(format!(
+                    "No overlays yet. Put PNG or SVG pictures in {}",
+                    folder.display()
+                )),
+            },
+            Ok(found) => self.picture_box = Some(PictureBox::open(found)),
+        }
+    }
+
+    /// The first time, it still needs to be put in its place.
+    fn show_overlay(&mut self, picture: &Path) {
+        let overlay = &self.feed.overlay;
+        match overlay.show(picture) {
+            Err(error) => {
+                let name = touchstone_overlay::name(picture);
+                self.news.say(format!("Cannot use {name}: {error}"));
+            }
+            Ok(placed_before) => {
+                if let Some(showing) = overlay.showing() {
+                    let shown = Command::Overlay("shown", showing, Instant::now());
+                    self.recorder.send(shown);
+                }
+                if !placed_before {
+                    self.placing = Some(Placing::start(None));
+                }
+            }
+        }
+    }
+
+    fn move_overlay(&mut self) {
+        match self.feed.overlay.showing() {
+            Some(showing) => self.placing = Some(Placing::start(Some(showing.placement))),
+            None => self.toggle_overlay(),
+        }
+    }
+
+    /// Returns whether the key was for placing the overlay.
+    fn place_overlay(&mut self, event: &KeyEvent, repeated: bool) -> bool {
+        let Some(placing) = &self.placing else {
+            return false;
+        };
+        match placing.on_key(event, repeated, &self.feed.overlay) {
+            Placed::Moving => return true,
+            Placed::Unused => return false,
+            Placed::Kept(showing) => {
+                let placed = Command::Overlay("placed", showing, Instant::now());
+                self.recorder.send(placed);
+            }
+            Placed::Removed => self.recorder.send(Command::OverlayHidden(Instant::now())),
+            Placed::Cancelled => {}
+        }
+        self.placing = None;
+        true
+    }
+}
+
 fn setup(studio: &mut Studio, waker: Waker) {
     studio.news.set_waker(waker.clone());
     let config = studio.config.clone();
@@ -303,6 +391,11 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
         studio.blur = blur;
         changed = true;
     }
+    let overlay = studio.feed.overlay.showing();
+    if overlay != studio.overlay {
+        studio.overlay = overlay;
+        changed = true;
+    }
     if let Some(music_box) = &mut studio.music_box {
         changed |= music_box.poll();
     }
@@ -341,6 +434,17 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         studio.choose_song(event);
         return true;
     }
+    if let Some(picture_box) = &mut studio.picture_box {
+        match picture_box.on_key(event) {
+            Picked::Waiting => return true,
+            Picked::Cancelled => studio.picture_box = None,
+            Picked::Picture(picture) => {
+                studio.picture_box = None;
+                studio.show_overlay(&picture);
+            }
+        }
+        return true;
+    }
     if let Some(viewer) = &mut studio.viewer {
         let keys = &studio.keys;
         let music_key = [
@@ -373,7 +477,17 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return used;
     }
+    if studio.place_overlay(event, tx.key_repeat()) {
+        return true;
+    }
     let is = |chord: &Chord| chord.matches(event);
+    // Capturing goes on while an overlay is moved. The rest can wait.
+    let keys = &studio.keys;
+    let capturing = [&keys.record, &keys.clip, &keys.screenshot];
+    let blurring = keys.blur.iter().map(|(chord, _)| chord);
+    if studio.placing.is_some() && !capturing.into_iter().chain(blurring).any(is) {
+        return true;
+    }
     let number = (1..=9).find(|n: &u8| Chord::parse(&n.to_string()).is_ok_and(|c| is(&c)));
     if let Some(number) = number {
         studio.recorder.send(Command::Choose(number));
@@ -430,6 +544,10 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         |studio| studio.deck.step_volume(false)
     } else if is(&studio.keys.louder) {
         |studio| studio.deck.step_volume(true)
+    } else if is(&studio.keys.overlay) {
+        Studio::toggle_overlay
+    } else if is(&studio.keys.overlay_place) {
+        Studio::move_overlay
     } else if is(&studio.keys.viewer) {
         open_viewer
     } else {
@@ -503,6 +621,10 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                     theme.text_secondary,
                 ))
                 .child(line(
+                    placing::describe(studio.overlay.as_ref(), &studio.config.keys),
+                    theme.text_secondary,
+                ))
+                .child(line(
                     describe_blur(&studio.blur, &studio.config.keys),
                     if studio.blur.parts.is_empty() {
                         theme.text_secondary
@@ -510,10 +632,16 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                         Color::srgb_u8(255, 205, 60)
                     },
                 ))
-                .child(match (&studio.tag_box, &studio.music_box) {
-                    (Some(tag_box), _) => tag_box.view(),
-                    (None, Some(music_box)) => music_box.view(),
-                    (None, None) => line(hint, theme.text_secondary),
+                .child(if let Some(tag_box) = &studio.tag_box {
+                    tag_box.view()
+                } else if let Some(music_box) = &studio.music_box {
+                    music_box.view()
+                } else if let Some(picture_box) = &studio.picture_box {
+                    picture_box.view()
+                } else if let Some(placing) = &studio.placing {
+                    placing.view()
+                } else {
+                    line(hint, theme.text_secondary)
                 }),
         )
 }
@@ -676,7 +804,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Weekly Touchstone", (960.0, 790.0), Studio::new, view)
+        ..AppSpec::new("Weekly Touchstone", (960.0, 810.0), Studio::new, view)
     });
 }
 

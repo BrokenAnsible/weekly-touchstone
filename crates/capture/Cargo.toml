@@ -7,7 +7,9 @@ edition = "2024"
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
+touchstone-media = { version = "0.1.0", path = "../media" }
 touchstone-core = { version = "0.1.0", path = "../core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+alsa = "0.11"
 v4l = "0.14"

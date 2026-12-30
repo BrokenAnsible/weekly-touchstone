@@ -7,8 +7,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rune::{Pixels, Waker};
-use touchstone_capture::{Frame, Source, VideoSource};
+use touchstone_capture::{Frame, Source};
 use touchstone_cover::Cover;
+use touchstone_overlay::Overlay;
 
 use crate::recorder::Tape;
 use crate::selector::Selector;
@@ -42,6 +43,8 @@ pub struct Feed {
     pub tape: Tape,
     /// Applied before anyone else sees a frame.
     pub cover: Cover,
+    /// On top of what is covered, and part of the picture just the same.
+    pub overlay: Overlay,
     hidden: Arc<AtomicBool>,
 }
 
@@ -54,6 +57,7 @@ impl Feed {
             fps: Arc::default(),
             tape: Tape::default(),
             cover,
+            overlay: Overlay::default(),
             hidden: Arc::default(),
         }
     }
@@ -126,15 +130,15 @@ impl Feed {
         waker: &Waker,
     ) -> Result<(), Box<dyn Error>> {
         let device = chosen.video_device()?;
-        let mut source = VideoSource::open(&device.path)?;
+        let mut source = chosen.open_video()?;
 
         *self.fps.lock().unwrap() = Some(source.fps());
 
         let mut frames = 0;
         let mut since = Instant::now();
         loop {
-            let mut frame = Arc::new(source.next_frame()?);
-            let captured = Instant::now();
+            let (frame, captured) = source.next_timed_frame()?;
+            let mut frame = Arc::new(frame);
             if selector.current() != place {
                 return Ok(());
             }
@@ -147,12 +151,13 @@ impl Feed {
             let Ok(mut image) = frame.to_rgba() else {
                 continue;
             };
-            if self.cover.draw(&mut image) {
+            let covered = self.cover.draw(&mut image);
+            if self.overlay.draw(&mut image) || covered {
                 // Better to miss a frame than to show what should be covered.
-                let Ok(covered) = frame.redrawn(&image) else {
+                let Ok(redrawn) = frame.redrawn(&image) else {
                     continue;
                 };
-                frame = Arc::new(covered);
+                frame = Arc::new(redrawn);
             }
             let (width, height) = image.dimensions();
             self.set_latest(Some((place, frame.clone())));

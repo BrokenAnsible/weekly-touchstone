@@ -11,8 +11,8 @@ use std::process::ExitCode;
 
 use ask::Terminal;
 use touchstone_capture::{
-    DeviceScan, VideoMode, capture_frame, find_video_device, scan_video_devices, sound_inputs,
-    sources,
+    DeviceScan, VideoMode, VideoSource, capture_frame, find_video_device, scan_video_devices,
+    sound_inputs, sources,
 };
 use touchstone_core::{Config, save_sources};
 use touchstone_library::{Session, default_log_path, parse_tags};
@@ -189,20 +189,24 @@ fn take_screenshot(wanted: Option<&str>, config: &Config) -> Result<PathBuf, Box
         (_, Some(number)) => all.iter().find(|source| source.number == number),
         _ => None,
     };
-    let device = match (source, wanted) {
-        (Some(source), _) => source.video_device()?,
-        (None, Some(wanted)) if number.is_none() => find_video_device(wanted)?,
+    let (name, opened) = match (source, wanted) {
+        (Some(source), _) => (source.name.clone(), source.open_video()),
+        (None, Some(wanted)) if number.is_none() => {
+            let device = find_video_device(wanted)?;
+            (device.short_name(), VideoSource::open(&device.path))
+        }
         (None, _) => return Err("there is no such source. See: touchstone devices".into()),
     };
-    let device = device.path;
     let dir = config
         .folders
         .screenshots()
         .ok_or("could not find your Pictures folder")?;
-    let frame = capture_frame(&device).map_err(|error| match error.kind() {
-        io::ErrorKind::ResourceBusy => format!("{} is in use by another app", device.display()),
-        _ => format!("{}: {error}", device.display()),
-    })?;
+    let frame = opened
+        .and_then(capture_frame)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::ResourceBusy => format!("{name} is in use by another app"),
+            _ => format!("{name}: {error}"),
+        })?;
     println!("Captured {}x{} {}", frame.width, frame.height, frame.code);
     Ok(save_screenshot(&frame.to_rgb()?, &dir)?)
 }

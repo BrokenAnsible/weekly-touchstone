@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use touchstone_capture::{Monitor, Source};
+use touchstone_capture::Source;
 
 use crate::news::News;
 use crate::recorder::Tape;
@@ -133,7 +133,7 @@ impl Sound {
             if !self.is_listening() || self.hushed.load(Ordering::Relaxed) {
                 monitor = None;
             } else if monitor.is_none() {
-                match Monitor::open(source.rate) {
+                match source.monitor() {
                     Ok(opened) => monitor = Some(opened),
                     Err(error) => {
                         self.listening.store(false, Ordering::Relaxed);

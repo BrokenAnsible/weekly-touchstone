@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use touchstone_capture::{Source, VideoSource, sources};
+use touchstone_capture::{Source, sources};
 use touchstone_core::Config;
 use touchstone_media::{Encoder, install, tool, version};
 
@@ -104,7 +104,9 @@ fn encoders() -> Check {
 pub fn picture(source: &Source) -> Check {
     let device = source.video_device().map_err(|error| error.to_string())?;
     let name = device.short_name();
-    let frame = VideoSource::open(&device.path).and_then(|mut source| source.next_frame());
+    let frame = source
+        .open_video()
+        .and_then(|mut source| source.next_frame());
     match frame {
         Ok(frame) => Ok(format!(
             "{name}, {}x{} {}",
@@ -121,6 +123,17 @@ pub fn picture(source: &Source) -> Check {
 }
 
 pub fn sound(source: &Source) -> Check {
+    #[cfg(target_os = "linux")]
+    if let Some(off) = source.off_switches().first() {
+        return Err(format!(
+            "\"{name}\" is off inside the device, so it stays silent. To turn it on, run:\n\
+             {space}amixer -c {card} cset name='{name}' on\n\
+             {space}sudo alsactl store",
+            name = off.name,
+            card = off.card,
+            space = " ".repeat(20),
+        ));
+    }
     let input = source.open_sound().map_err(|error| error.to_string())?;
     match input.next_chunk(Duration::from_secs(3)) {
         Ok(Some(_)) => Ok(format!("{}, {} Hz", input.name, input.rate)),

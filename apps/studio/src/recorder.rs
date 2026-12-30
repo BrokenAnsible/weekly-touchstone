@@ -1,5 +1,6 @@
 //! Recording, clip marks and the event log, on a thread of their own.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use touchstone_library::{
 use touchstone_log::EventLog;
 use touchstone_media::{Encoder, video_duration_ms};
 use touchstone_music::{Happened, Heard};
+use touchstone_overlay::{Placement, Showing as OverlayShowing};
 use touchstone_record::Recording;
 
 use crate::clips;
@@ -44,6 +46,9 @@ pub enum Command {
     Music(Happened, Instant),
     /// Something was covered or uncovered at this moment.
     Cover(Showing, Instant),
+    /// An overlay was put on (`shown`) or left somewhere (`placed`) at this moment.
+    Overlay(&'static str, OverlayShowing, Instant),
+    OverlayHidden(Instant),
     /// Whatever changed about a clip.
     Edit {
         recording: String,
@@ -241,6 +246,7 @@ impl Worker {
         let log = EventLog::open(&log_path)?;
         let encoder = choose_encoder(config.recording.encoder)?;
         recover(&log, &news)?;
+        feed.overlay.remember(overlay_places(&log)?);
         let details = json!({ "version": env!("CARGO_PKG_VERSION") });
         let activity = Activity::open(&log, &new_id(), &details)?;
         let clip_exports = clips::start(log_path, encoder.clone(), news.clone());
@@ -284,6 +290,10 @@ impl Worker {
                 let details = cover_details(&showing);
                 self.note("blur.changed", details, at)
             }
+            Command::Overlay(what, showing, at) => {
+                self.note(&format!("overlay.{what}"), overlay_details(&showing), at)
+            }
+            Command::OverlayHidden(at) => self.note("overlay.hidden", json!({}), at),
             Command::Edit {
                 recording,
                 number,
@@ -458,6 +468,13 @@ impl Worker {
             details["at_ms"] = 0.into();
             session.note(&self.log, "blur.changed", details)?;
         }
+        if let Some(showing) = self.feed.overlay.showing()
+            && let Some(session) = &mut self.session
+        {
+            let mut details = overlay_details(&showing);
+            details["at_ms"] = 0.into();
+            session.note(&self.log, "overlay.shown", details)?;
+        }
         self.feed.tape.insert(Rolling {
             recording,
             sound_rate,
@@ -599,6 +616,21 @@ impl Worker {
     fn set_progress(&self, progress: Option<Progress>) {
         *self.progress.lock().unwrap() = progress;
     }
+}
+
+fn overlay_details(showing: &OverlayShowing) -> Value {
+    json!({ "picture": showing.name, "place": showing.placement })
+}
+
+/// Where each overlay was last left. One that cannot be read just starts over.
+fn overlay_places(log: &EventLog) -> Result<HashMap<String, Placement>, Box<dyn Error>> {
+    let events = log.of_type("overlay.placed")?;
+    let places = events.into_iter().filter_map(|mut event| {
+        let name = event.payload["picture"].as_str()?.to_string();
+        let place = serde_json::from_value(event.payload["place"].take()).ok()?;
+        Some((name, place))
+    });
+    Ok(places.collect())
 }
 
 fn cover_details(showing: &Showing) -> Value {

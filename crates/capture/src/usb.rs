@@ -57,6 +57,39 @@ fn above(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// A switch inside the USB device that keeps its sound off, such as `Digital In`. The
+/// desktop's own volume settings do not show these.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OffSwitch {
+    pub card: String,
+    pub name: String,
+}
+
+/// The switches that are off, or none if that cannot be told.
+pub fn off_switches(usb: &Path) -> Vec<OffSwitch> {
+    card_number(usb, Path::new("/sys/class/sound"))
+        .and_then(|card| read_switches(&card).ok())
+        .unwrap_or_default()
+}
+
+fn read_switches(card: &str) -> alsa::Result<Vec<OffSwitch>> {
+    let controls = alsa::hctl::HCtl::new(&format!("hw:{card}"), false)?;
+    controls.load()?;
+    let mut off = Vec::new();
+    for control in controls.elem_iter() {
+        let id = control.get_id()?;
+        let name = id.get_name()?;
+        let is_on = control.read()?.get_boolean(0);
+        if name.ends_with("Capture Switch") && is_on == Some(false) {
+            off.push(OffSwitch {
+                card: card.into(),
+                name: name.into(),
+            });
+        }
+    }
+    Ok(off)
+}
+
 /// The name of the sound card inside this USB device, such as
 /// `usb-MACROSILICON_USB_Video-02`.
 pub fn sound_card_name(usb: &Path) -> Option<String> {
@@ -68,17 +101,21 @@ pub fn sound_card_name(usb: &Path) -> Option<String> {
 }
 
 fn card_name(usb: &Path, cards: &Path, names: &Path) -> Option<String> {
-    let card = fs::read_dir(cards).ok()?.flatten().find_map(|entry| {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let number = name.strip_prefix("card")?.to_string();
-        let same = above(&entry.path().join("device")).as_deref() == Some(usb);
-        same.then_some(number)
-    })?;
+    let card = card_number(usb, cards)?;
     let control = format!("controlC{card}");
     fs::read_dir(names).ok()?.flatten().find_map(|entry| {
         let target = fs::read_link(entry.path()).ok()?;
         let same = target.file_name()?.to_str()? == control;
         same.then(|| entry.file_name().to_string_lossy().into_owned())
+    })
+}
+
+fn card_number(usb: &Path, cards: &Path) -> Option<String> {
+    fs::read_dir(cards).ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let number = name.strip_prefix("card")?.to_string();
+        let same = above(&entry.path().join("device")).as_deref() == Some(usb);
+        same.then_some(number)
     })
 }
 

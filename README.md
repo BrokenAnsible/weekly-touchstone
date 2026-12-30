@@ -12,6 +12,7 @@ take a screenshot. Mark clips while you play, and they are cut for you when you 
 - **Automatic export** of every clip when a recording stops
 - **A clip viewer** for pulling a clip's start and end out into the recording around it
 - **Background music** that you can change or remove afterwards
+- **Your character on screen**, from a PNG or SVG picture
 - **Privacy blur** for names and anything else viewers should not see
 - **Tags** that follow everything you capture, so you can find it later
 - **Hardware encoding** on NVIDIA and AMD graphics, with a fallback that needs neither
@@ -23,6 +24,7 @@ Weekly Touchstone is young, and it is developed on Linux (CachyOS, KDE, Wayland)
 
 - **Linux** works.
 - **Windows** is planned. Video capture has not been written for it yet.
+- **Hauppauge HD PVR:** written from its Linux driver, but not tried on a real one yet.
 - **Formats:** devices that send MJPEG or YUYV video. NV12, which some capture cards use,
   is not supported yet.
 - **Keys** work while the window is focused. There are no global hotkeys yet.
@@ -68,6 +70,8 @@ touchstone-studio
 | `-` / `=` | Music volume: 10, 25, 50, 75 or 100% |
 | `N` | Next song |
 | `Shift+B` | Music mode: repeat, playlist or random |
+| `P` | Put your overlay on, or take it off |
+| `Shift+P` | Move or resize the overlay |
 | `Shift+5` / `6` / `7` / `8` | Blur the top, bottom, right or left edge |
 | `Shift+0` | Blur everything, with a message on top |
 | `1` to `9` | Switch to another source |
@@ -82,6 +86,26 @@ clipping.
 
 A capture device uses its own sound. A webcam uses its own microphone, or your default
 sound input if it has none.
+
+### Use older consoles with a Hauppauge HD PVR
+
+The original HD PVR (model 1212) works with the driver that comes with Linux. The HD PVR 2
+does not. Run `touchstone setup` to add it, or put it in your settings yourself:
+
+```toml
+[sources.3]
+name = "PS2"
+kind = "capture"
+video = "Hauppauge HD PVR"
+input = "component"     # or "s-video" or "composite"
+wide = false            # true for widescreen at 480i or 480p
+```
+
+You can add it more than once with different inputs, then switch with the number keys.
+Component uses the sound sockets on the back, and the other two use those on the front.
+
+The box takes a moment to pack its video, so the live view runs behind. Connect its outputs
+to a TV and play there. The picture is always 1920x1080, with black bars beside 4:3 games.
 
 ### Tag what you are playing
 
@@ -111,6 +135,28 @@ source uses a microphone, wear headphones, or it will hear the music too.
 **You are responsible for the music you use.** Weekly Touchstone comes with none. Only use
 music you have the rights to, because sites such as YouTube detect songs and may block your
 video or take its earnings.
+
+### Put a character on screen
+
+Put a PNG or SVG picture with a transparent background in
+`~/Pictures/weekly-touchstone/overlays`, then press `P`. The first time, it appears in the
+bottom right corner and you can move it to where you want it:
+
+| Key | What it does |
+|---|---|
+| `H` `J` `K` `L` | Move it left, down, up or right |
+| `-` / `=` | Smaller or bigger |
+| `Shift` with any of these | The same, in small steps |
+| `Tab` | Jump to the next corner, edge or the center |
+| `F` | Flip it |
+| `Enter` / `Esc` | Keep it there, or cancel |
+
+Each picture remembers its place, so next time `P` puts it straight back. Pictures shaped
+like the screen, such as a 1920x1080 frame, cover it exactly as you drew them.
+
+The overlay is part of your recordings, clips and screenshots, and viewers see it move
+while you place it. A PNG about twice as tall as you need looks sharpest. An SVG is sharp at
+any size.
 
 ### Blur what viewers should not see
 
@@ -185,6 +231,7 @@ This lists every clip that has all of those tags, and where its file is.
 | Your music | `~/Music/weekly-touchstone/` |
 | Short music for short clips | `~/Music/weekly-touchstone/clips/` |
 | Screenshots | `~/Pictures/weekly-touchstone/` |
+| Your overlays | `~/Pictures/weekly-touchstone/overlays/` |
 | Settings | `~/.config/weekly-touchstone/config.toml` |
 | History and FFmpeg | `~/.local/share/weekly-touchstone/` |
 
