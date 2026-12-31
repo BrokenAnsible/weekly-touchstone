@@ -1,0 +1,19 @@
+[package]
+name = "touchstone-live"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fastrand = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.157"
+socket2 = "0.6"
+touchstone-capture = { version = "0.1.0", path = "../capture" }
+touchstone-log = { version = "0.1.0", path = "../log" }
+touchstone-media = { version = "0.1.0", path = "../media" }
+touchstone-record = { version = "0.1.0", path = "../record" }
+touchstone-secrets = { version = "0.1.0", path = "../secrets" }
+webpki-roots = "1"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }

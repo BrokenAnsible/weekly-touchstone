@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -35,10 +35,41 @@ const TRACKS: &str = "[1:a]aresample=48000,asplit=2[game][apart];\
      [game][heard][said]amix=inputs=3:duration=longest:normalize=0,\
      alimiter=limit=0.97:level=0:latency=1[mix]";
 
+/// How long a stream waits for a device that is silent. After that the last picture stays, so
+/// that the service always gets something.
+const STREAM_PATIENCE: f64 = 0.8;
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+/// Only what is heard, for a stream.
+const HEARD: &str = "[1:a]aresample=48000[game];[2:a]pan=stereo|c0=c2|c1=c3[heard];\
+     [game][heard][3:a]amix=inputs=3:duration=longest:normalize=0,\
+     alimiter=limit=0.97:level=0:latency=1[mix]";
+/// How long a stream may take to end.
+const STREAM_END: Duration = Duration::from_secs(5);
+
+/// What a stream looks like, whichever device it comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quality {
+    /// Of the picture, in thousands of bits per second.
+    pub kbps: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// Where it goes.
+pub enum Output {
+    /// With all the sounds on tracks of their own, in the best quality.
+    File(PathBuf),
+    /// At this size, to wherever these arguments for FFmpeg say.
+    Stream { args: Vec<String>, quality: Quality },
+}
+
 enum Message {
     /// A frame, and how long after the start it was captured.
     Frame(Arc<Frame>, Duration),
     Stop(Duration),
+    /// Nothing came for a while, so the last picture should stay until this moment. Counts
+    /// how many that takes.
+    Still(Duration, Arc<AtomicUsize>),
 }
 
 pub struct Recording {
@@ -46,6 +77,7 @@ pub struct Recording {
     frames: SyncSender<Message>,
     waiting: Arc<AtomicUsize>,
     lost: AtomicUsize,
+    filled: Arc<AtomicUsize>,
     video: JoinHandle<io::Result<()>>,
     sound: Sound,
     music: Sound,
@@ -58,6 +90,8 @@ pub struct Behind {
     pub waiting: usize,
     /// Left out, because too many were waiting already.
     pub lost: usize,
+    /// How often the last one was sent again because the device was silent. Only in a stream.
+    pub filled: usize,
 }
 
 /// One stream of sound on its way to FFmpeg.
@@ -78,7 +112,7 @@ impl Recording {
     /// at `sound_rate` samples per second if there is any. Music and a voice can come and
     /// go.
     pub fn start(
-        path: &Path,
+        output: Output,
         started: Instant,
         sample: &Frame,
         fps: f64,
@@ -112,36 +146,64 @@ impl Recording {
                 .args(["-i", &format!("tcp://{}", listener.local_addr()?)]);
             listeners.push(listener);
         }
-        command
-            .args(["-filter_complex", TRACKS, "-map", "0:v"])
-            .args(["-map", "[mix]", "-map", "[apart]", "-map", "[full]"])
-            .args(["-map", "[voice]"])
-            // Lossless, and unlike AAC it adds no silence at the start, which would put
-            // clip marks slightly off.
-            .args([
-                "-c:a",
-                "flac",
-                "-disposition:a",
-                "0",
-                "-disposition:a:0",
-                "default",
-            ])
-            .args(["-metadata:s:a:0", "title=Everything"])
-            .args(["-metadata:s:a:1", "title=Game"])
-            .args(["-metadata:s:a:2", "title=Music"])
-            .args(["-metadata:s:a:3", "title=Voice"]);
-        command
-            // A keyframe every second makes the recording quick to jump around in.
-            .args(encoder.output_args(&filter, fps.round().max(1.0) as u32))
-            .args(["-colorspace", "bt709", "-color_primaries", "bt709"])
-            .args(["-color_trc", "bt709", "-color_range", "tv"])
-            .arg(path);
+        match &output {
+            Output::File(path) => {
+                command
+                    .args(["-filter_complex", TRACKS, "-map", "0:v"])
+                    .args(["-map", "[mix]", "-map", "[apart]", "-map", "[full]"])
+                    .args(["-map", "[voice]"])
+                    // Lossless, and unlike AAC it adds no silence at the start, which would put
+                    // clip marks slightly off.
+                    .args([
+                        "-c:a",
+                        "flac",
+                        "-disposition:a",
+                        "0",
+                        "-disposition:a:0",
+                        "default",
+                    ])
+                    .args(["-metadata:s:a:0", "title=Everything"])
+                    .args(["-metadata:s:a:1", "title=Game"])
+                    .args(["-metadata:s:a:2", "title=Music"])
+                    .args(["-metadata:s:a:3", "title=Voice"]);
+                command
+                    // A keyframe every second makes the recording quick to jump around in.
+                    .args(encoder.output_args(&filter, fps.round().max(1.0) as u32))
+                    .args(["-colorspace", "bt709", "-color_primaries", "bt709"])
+                    .args(["-color_trc", "bt709", "-color_range", "tv"])
+                    .arg(path);
+            }
+            Output::Stream { args, quality } => {
+                // Always the same shape. Services do not like it when that changes.
+                let Quality { kbps, height, fps } = *quality;
+                let width = height * 16 / 9 / 2 * 2;
+                let filter = format!(
+                    "{filter},scale={width}:{height}:force_original_aspect_ratio=decrease,\
+                     pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}"
+                );
+                command
+                    .args(["-filter_complex", HEARD, "-map", "0:v", "-map", "[mix]"])
+                    .args(["-c:a", "aac", "-b:a", "160k"])
+                    // They ask for a keyframe every two seconds.
+                    .args(encoder.live_args(&filter, fps * 2, kbps))
+                    .args(["-colorspace", "bt709", "-color_primaries", "bt709"])
+                    .args(["-color_trc", "bt709", "-color_range", "tv"])
+                    .args(["-flags", "+global_header"])
+                    .args(args);
+            }
+        }
+        let is_stream = matches!(output, Output::Stream { .. });
         let mut running = Running::start(&mut command)?;
         let stdin = running.child.stdin.take().expect("stdin was piped");
         let ended = Arc::new(AtomicBool::new(false));
 
+        let input_patience = if is_stream {
+            STREAM_PATIENCE
+        } else {
+            INPUT_PATIENCE
+        };
         let patience = match sound_rate {
-            Some(_) => INPUT_PATIENCE,
+            Some(_) => input_patience,
             None => NO_INPUT_PATIENCE,
         };
         let mut listeners = listeners.into_iter();
@@ -153,19 +215,43 @@ impl Recording {
         let music = open(Timeline::new(RATE, 4), Patience::same(NO_INPUT_PATIENCE));
         let voice = Patience {
             before: NO_INPUT_PATIENCE,
-            after: INPUT_PATIENCE,
+            after: input_patience,
         };
         let voice = open(Timeline::new(RATE, 2), voice);
         let (frames, receiver) = mpsc::sync_channel(QUEUE_FRAMES);
         let waiting = Arc::new(AtomicUsize::new(0));
         let taken = waiting.clone();
+        let filled = Arc::new(AtomicUsize::new(0));
+        let filling = filled.clone();
         let video = thread::spawn(move || {
-            let messages = receiver.iter().inspect(|message| {
+            let next = || {
+                if !is_stream {
+                    return receiver.recv().ok();
+                }
+                match receiver.recv_timeout(LOOK_EVERY) {
+                    Ok(message) => Some(message),
+                    Err(RecvTimeoutError::Disconnected) => None,
+                    Err(RecvTimeoutError::Timeout) => {
+                        let late = Duration::from_secs_f64(STREAM_PATIENCE);
+                        let until = started.elapsed().saturating_sub(late);
+                        Some(Message::Still(until, filling.clone()))
+                    }
+                }
+            };
+            let messages = std::iter::from_fn(next).inspect(|message| {
                 if matches!(message, Message::Frame(..)) {
                     taken.fetch_sub(1, Ordering::Relaxed);
                 }
             });
             let written = write_frames(stdin, messages, fps);
+            if is_stream {
+                // It keeps trying to reach a service that is gone.
+                let end = Instant::now() + STREAM_END;
+                while !running.has_ended()? && Instant::now() < end {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                let _ = running.child.kill();
+            }
             let finished = running.wait();
             ended.store(true, Ordering::Relaxed);
             // FFmpeg's own message says more than "broken pipe".
@@ -176,6 +262,7 @@ impl Recording {
             frames,
             waiting,
             lost: AtomicUsize::new(0),
+            filled,
             video,
             sound,
             music,
@@ -205,6 +292,7 @@ impl Recording {
         Behind {
             waiting: self.waiting.load(Ordering::Relaxed),
             lost: self.lost.load(Ordering::Relaxed),
+            filled: self.filled.load(Ordering::Relaxed),
         }
     }
 
@@ -393,9 +481,17 @@ fn write_frames(
     let mut current: Option<Arc<Frame>> = None;
     let mut written = 0;
     for message in frames {
+        let is_end = matches!(message, Message::Stop(_));
         let (until, next) = match message {
             Message::Frame(frame, at) => (slot(at), Some(frame)),
             Message::Stop(at) => (slot(at).max(1), None),
+            Message::Still(at, filled) => {
+                let more = slot(at).saturating_sub(written);
+                if current.is_some() {
+                    filled.fetch_add(more as usize, Ordering::Relaxed);
+                }
+                (slot(at), current.clone())
+            }
         };
         if let Some(frame) = &current {
             while written < until {
@@ -405,6 +501,8 @@ fn write_frames(
         }
         match next {
             Some(frame) => current = Some(frame),
+            // Nothing has come yet.
+            None if !is_end => {}
             None => break,
         }
     }
@@ -414,6 +512,7 @@ fn write_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use touchstone_media::video_duration_ms;
 
     fn frame(value: u8) -> Arc<Frame> {
@@ -469,8 +568,15 @@ mod tests {
         let started = Instant::now();
         let ms = |ms| started + Duration::from_millis(ms);
         let rate = with_sound.then_some(48_000);
-        let recording =
-            Recording::start(&path, started, &picture(16), 30.0, rate, &Encoder::X264).unwrap();
+        let recording = Recording::start(
+            Output::File(path.clone()),
+            started,
+            &picture(16),
+            30.0,
+            rate,
+            &Encoder::X264,
+        )
+        .unwrap();
         // An uneven camera: a frame every 47 ms.
         for at in (0..2000).step_by(47) {
             let luma = if (1000..1200).contains(&at) { 235 } else { 16 };
@@ -529,8 +635,15 @@ mod tests {
         });
         let started = Instant::now();
         let ms = |ms| started + Duration::from_millis(ms);
-        let recording =
-            Recording::start(&path, started, &picture, 30.0, Some(48_000), &Encoder::X264).unwrap();
+        let recording = Recording::start(
+            Output::File(path.clone()),
+            started,
+            &picture,
+            30.0,
+            Some(48_000),
+            &Encoder::X264,
+        )
+        .unwrap();
         for at in (0..2000).step_by(33) {
             recording.push(picture.clone(), ms(at));
         }
@@ -584,8 +697,15 @@ mod tests {
             data: [16, 128].repeat(320 * 180),
         });
         let started = Instant::now();
-        let recording =
-            Recording::start(&path, started, &picture, 60.0, Some(48_000), &Encoder::X264).unwrap();
+        let recording = Recording::start(
+            Output::File(path.clone()),
+            started,
+            &picture,
+            60.0,
+            Some(48_000),
+            &Encoder::X264,
+        )
+        .unwrap();
         let mut most = 0;
         for n in 0..300 {
             let at = started + Duration::from_secs(n) / 60;

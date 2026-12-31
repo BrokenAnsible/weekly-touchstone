@@ -2,6 +2,7 @@ mod ask;
 mod doctor;
 mod find;
 mod report;
+mod streams;
 
 use std::env;
 use std::error::Error;
@@ -31,6 +32,11 @@ Getting ready:
   config                Show where the config file is and whether it is valid
   config init           Write a config file with every setting explained
 
+Streaming:
+  streams               List the services you can stream to
+  streams add           Add one, or change its key. Keys go to your system's password store
+  streams remove NAME   Forget one and its key
+
 Using it:
   screenshot [DEVICE]   Save one frame as a PNG. DEVICE is a source's number,
                         part of a name, or a path
@@ -57,6 +63,14 @@ fn main() -> ExitCode {
         ["clips"] => clips(""),
         ["clips", tags @ ..] => clips(&tags.join(" ")),
         ["log"] => log(),
+        ["streams"] => streams::list().map(|()| ExitCode::SUCCESS),
+        ["streams", "add"] => {
+            let key = |question: &str| rpassword::prompt_password(question);
+            streams::add(&mut Terminal::new(), key).map(|()| ExitCode::SUCCESS)
+        }
+        ["streams", "remove", name @ ..] if !name.is_empty() => {
+            streams::remove(&name.join(" ")).map(|()| ExitCode::SUCCESS)
+        }
         ["screenshot"] => screenshot(None),
         ["screenshot", device] if !device.starts_with('-') => screenshot(Some(device)),
         [] | ["help" | "-h" | "--help"] => {

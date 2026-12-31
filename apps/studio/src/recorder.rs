@@ -1,6 +1,7 @@
 //! Recording, clip marks and the event log, on a thread of their own.
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::error::Error;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -18,11 +19,13 @@ use touchstone_cover::Showing;
 use touchstone_library::{
     Activity, ClipMusic, Kind, Session, Span, default_log_path, log_screenshot, reuse_spelling,
 };
+use touchstone_live::{Broadcast, Phase, Quality, Relay, Service, Traffic};
 use touchstone_log::EventLog;
 use touchstone_media::{Encoder, video_duration_ms};
 use touchstone_music::{Happened, Heard};
 use touchstone_overlay::{Placement, Showing as OverlayShowing};
-use touchstone_record::{Behind, Recording};
+use touchstone_record::{Behind, Output, Recording};
+use touchstone_secrets::Secret;
 
 use crate::clips;
 use crate::feed::Feed;
@@ -32,6 +35,10 @@ use crate::sound::Sound;
 use crate::voice::YOURS;
 
 /// How often to check that a recording is still healthy.
+/// How far back the numbers of a stream go.
+const LOOK_BACK: Duration = Duration::from_secs(5);
+/// A connection this slow within that time is worth a word.
+const ENOUGH_TO_SEE: Duration = Duration::from_millis(500);
 const CHECK_EVERY: Duration = Duration::from_millis(500);
 
 /// Times are taken when the key is pressed, so a busy disk cannot shift a mark.
@@ -67,6 +74,11 @@ pub enum Command {
     OverlayHidden(Instant),
     /// The source with this name got another volume at this moment.
     Volume(String, u8, Instant),
+    /// Stream to this service. The key comes from the password store.
+    GoLive(Service, Secret, Instant),
+    EndLive(Instant),
+    /// You went on (`true`) or off the air at this moment.
+    Mic(bool, Instant),
     /// This character went into the dressing room or onto the screen.
     Character(String),
     /// This character got this mood at this moment.
@@ -96,9 +108,35 @@ pub struct Progress {
     pub clip_started: Option<Instant>,
 }
 
-/// The recording that the camera thread feeds, if there is one.
+/// What the window shows about a stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveProgress {
+    pub service: String,
+    pub started: Instant,
+    pub phase: Phase,
+    /// What went out lately, in thousands of bits per second.
+    pub kbps: u32,
+    pub trouble: Option<Trouble>,
+}
+
+/// Why viewers may see a stream stand still.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Trouble {
+    /// The connection takes less than there is to send.
+    Connection,
+    /// The device sent no pictures for a moment.
+    Device,
+}
+
+/// Whatever the camera thread feeds: a recording, a stream, or both.
 #[derive(Clone, Default)]
-pub struct Tape(Arc<Mutex<Option<Rolling>>>);
+pub struct Tape(Arc<Mutex<Rolls>>);
+
+#[derive(Default)]
+struct Rolls {
+    recording: Option<Rolling>,
+    live: Option<Rolling>,
+}
 
 struct Rolling {
     recording: Recording,
@@ -106,64 +144,80 @@ struct Rolling {
 }
 
 impl Tape {
-    /// Adds a frame if recording.
+    fn each(&self, act: impl Fn(&Rolling)) {
+        let rolls = self.0.lock().unwrap();
+        rolls.recording.iter().chain(&rolls.live).for_each(act);
+    }
+
     pub fn push(&self, frame: &Arc<Frame>, captured: Instant) {
-        if let Some(rolling) = &*self.0.lock().unwrap() {
-            rolling.recording.push(frame.clone(), captured);
-        }
+        self.each(|r| r.recording.push(frame.clone(), captured));
     }
 
     /// How well the recorder keeps up. All zero if there is no recording.
     pub fn behind(&self) -> Behind {
-        let rolling = self.0.lock().unwrap();
-        rolling
+        let rolls = self.0.lock().unwrap();
+        rolls
+            .recording
             .as_ref()
             .map_or_else(Behind::default, |r| r.recording.behind())
     }
 
-    /// Adds sound if recording. A different input plugged in partway may run at another
-    /// rate, which this recording cannot use.
+    /// A different input plugged in partway may run at another rate, which cannot be used.
     pub fn push_sound(&self, chunk: AudioChunk, rate: u32) {
-        if let Some(rolling) = &*self.0.lock().unwrap()
-            && rolling.sound_rate == Some(rate)
-        {
-            rolling.recording.push_sound(chunk);
-        }
+        self.each(|r| {
+            if r.sound_rate == Some(rate) {
+                r.recording.push_sound(chunk.clone());
+            }
+        });
     }
 
-    /// Adds your voice if recording, in 48 kHz stereo.
+    /// Adds your voice, in 48 kHz stereo.
     pub fn push_voice(&self, chunk: AudioChunk) {
-        if let Some(rolling) = &*self.0.lock().unwrap() {
-            rolling.recording.push_voice(chunk);
-        }
+        self.each(|r| r.recording.push_voice(chunk.clone()));
     }
 
     /// Your microphone was turned off.
     pub fn pause_voice(&self) {
-        if let Some(rolling) = &*self.0.lock().unwrap() {
-            rolling.recording.pause_voice();
-        }
+        self.each(|r| r.recording.pause_voice());
     }
 
-    /// Adds music if recording.
     pub fn push_music(&self, heard: &Heard<'_>) {
-        if let Some(rolling) = &*self.0.lock().unwrap() {
-            let recording = &rolling.recording;
-            recording.push_music(heard.at, heard.samples, heard.gain);
-        }
+        self.each(|r| r.recording.push_music(heard.at, heard.samples, heard.gain));
     }
 
     fn is_broken(&self) -> bool {
-        let rolling = self.0.lock().unwrap();
-        rolling.as_ref().is_some_and(|r| r.recording.is_broken())
+        let rolls = self.0.lock().unwrap();
+        let broken = |r: &Rolling| r.recording.is_broken();
+        rolls.recording.as_ref().is_some_and(broken)
     }
 
     fn insert(&self, rolling: Rolling) {
-        *self.0.lock().unwrap() = Some(rolling);
+        self.0.lock().unwrap().recording = Some(rolling);
     }
 
     fn take(&self) -> Option<Rolling> {
-        self.0.lock().unwrap().take()
+        self.0.lock().unwrap().recording.take()
+    }
+
+    fn is_live_broken(&self) -> bool {
+        let rolls = self.0.lock().unwrap();
+        let broken = |r: &Rolling| r.recording.is_broken();
+        rolls.live.as_ref().is_some_and(broken)
+    }
+
+    /// How many pictures had to stand in for ones that a device did not send.
+    fn live_filled(&self) -> usize {
+        let rolls = self.0.lock().unwrap();
+        let live = rolls.live.as_ref();
+        live.map_or(0, |r| r.recording.behind().filled)
+    }
+
+    fn insert_live(&self, rolling: Rolling) {
+        self.0.lock().unwrap().live = Some(rolling);
+    }
+
+    fn take_live(&self) -> Option<Rolling> {
+        self.0.lock().unwrap().live.take()
     }
 }
 
@@ -172,6 +226,7 @@ impl Tape {
 pub struct Recorder {
     commands: Sender<Command>,
     progress: Arc<Mutex<Option<Progress>>>,
+    live: Arc<Mutex<Option<LiveProgress>>>,
     sessions: Arc<Mutex<Vec<Session>>>,
     tags: Arc<Mutex<Vec<String>>>,
 }
@@ -182,6 +237,7 @@ impl Recorder {
         let recorder = Self {
             commands,
             progress: Arc::default(),
+            live: Arc::default(),
             sessions: Arc::default(),
             tags: Arc::default(),
         };
@@ -194,6 +250,16 @@ impl Recorder {
 
     pub fn progress(&self) -> Option<Progress> {
         *self.progress.lock().unwrap()
+    }
+
+    /// The stream, if there is one.
+    pub fn live(&self) -> Option<LiveProgress> {
+        self.live.lock().unwrap().clone()
+    }
+
+    /// Sources cannot change in the middle of a recording or a stream.
+    pub fn is_busy(&self) -> bool {
+        self.progress().is_some() || self.live().is_some()
     }
 
     /// The tags given to whatever is captured now.
@@ -216,11 +282,14 @@ impl Recorder {
         news: News,
     ) {
         let (progress, sessions) = (self.progress.clone(), self.sessions.clone());
-        let tags = self.tags.clone();
+        let (tags, live) = (self.tags.clone(), self.live.clone());
         thread::spawn(move || {
             let worker = Worker::new(config, selector, feed, sound, news.clone(), progress, tags);
             let mut worker = match worker {
-                Ok(worker) => worker,
+                Ok(worker) => Worker {
+                    live_shown: live,
+                    ..worker
+                },
                 Err(error) => return news.say(format!("Recording is off: {error}")),
             };
             worker.publish(&sessions);
@@ -250,6 +319,46 @@ struct LiveMusic {
     since: Instant,
 }
 
+/// A stream that is on.
+struct Show {
+    service: String,
+    started: Instant,
+    phase: Phase,
+    relay: Relay,
+    /// The last few looks at it, oldest first.
+    looks: VecDeque<Look>,
+}
+
+/// What there was so far at one moment.
+#[derive(Clone, Copy)]
+struct Look {
+    at: Instant,
+    traffic: Traffic,
+    filled: usize,
+}
+
+impl Show {
+    fn kbps(&self) -> u32 {
+        let (Some(first), Some(last)) = (self.looks.front(), self.looks.back()) else {
+            return 0;
+        };
+        let seconds = last.at.duration_since(first.at).as_secs_f64();
+        let bytes = last.traffic.bytes - first.traffic.bytes;
+        match seconds > 0.9 {
+            true => (bytes as f64 * 8.0 / 1000.0 / seconds) as u32,
+            false => 0,
+        }
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        let (first, last) = self.looks.front().zip(self.looks.back())?;
+        if last.traffic.slow - first.traffic.slow > ENOUGH_TO_SEE {
+            return Some(Trouble::Connection);
+        }
+        (last.filled > first.filled).then_some(Trouble::Device)
+    }
+}
+
 struct Worker {
     config: Config,
     selector: Selector,
@@ -261,6 +370,8 @@ struct Worker {
     progress: Arc<Mutex<Option<Progress>>>,
     tags: Arc<Mutex<Vec<String>>>,
     session: Option<Session>,
+    live: Option<Show>,
+    live_shown: Arc<Mutex<Option<LiveProgress>>>,
     music: Option<LiveMusic>,
     /// Heard instead of the other music while the curtain is down, and since when.
     playlist: Option<(LiveMusic, Instant)>,
@@ -335,6 +446,8 @@ impl Worker {
             progress,
             tags,
             session: None,
+            live: None,
+            live_shown: Arc::default(),
             music: None,
             playlist: None,
             activity,
@@ -419,6 +532,13 @@ impl Worker {
             Command::Mood(character, mood, at) => {
                 self.note("mood.chosen", mood_details(&character, &mood), at)
             }
+            Command::GoLive(service, key, at) => self.go_live(&service, &key, at),
+            Command::EndLive(at) => self.end_live(None, at),
+            Command::Mic(on, at) => {
+                let source = self.selector.source().map(|source| source.name);
+                let kind = if on { "mic.on" } else { "mic.off" };
+                self.note(kind, json!({ "source": source }), at)
+            }
             Command::Volume(source, volume, at) => {
                 self.note("source.volume", volume_details(&source, volume), at)
             }
@@ -462,6 +582,10 @@ impl Worker {
     fn choose(&mut self, number: u8) -> Outcome {
         if self.session.is_some() {
             self.news.say("Stop recording first, then switch sources");
+            return Ok(());
+        }
+        if self.live.is_some() {
+            self.news.say("End the stream first, then switch sources");
             return Ok(());
         }
         match self.selector.find(number) {
@@ -581,13 +705,141 @@ impl Worker {
 
     /// Ends the recording if the camera or FFmpeg has stopped, keeping what was saved.
     fn check(&mut self) -> Outcome {
-        if self.session.is_none() {
+        if self.session.is_none() && self.live.is_none() {
             return Ok(());
         }
         let camera_lost = self.feed.latest_frame(self.selector.current()).is_none();
-        if camera_lost || self.feed.tape.is_broken() {
+        if self.session.is_some() && (camera_lost || self.feed.tape.is_broken()) {
             self.stop(Instant::now())?;
         }
+        self.check_live(camera_lost)
+    }
+
+    fn check_live(&mut self, camera_lost: bool) -> Outcome {
+        let Some(show) = &mut self.live else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let phase = show.relay.phase();
+        let is_new = phase != show.phase;
+        show.phase = phase.clone();
+        let service = show.service.clone();
+        if camera_lost {
+            return self.end_live(Some("the camera stopped".into()), now);
+        }
+        if let Phase::Refused(reason) = phase {
+            return self.end_live(Some(reason), now);
+        }
+        if self.feed.tape.is_live_broken() {
+            return self.end_live(Some("FFmpeg stopped".into()), now);
+        }
+        if let Some(show) = &mut self.live {
+            show.looks.push_back(Look {
+                at: now,
+                traffic: show.relay.traffic(),
+                filled: self.feed.tape.live_filled(),
+            });
+            while show.looks.len() > 1 && now.duration_since(show.looks[0].at) > LOOK_BACK {
+                show.looks.pop_front();
+            }
+        }
+        self.show_live();
+        if is_new {
+            let kind = match phase {
+                Phase::Live => "live.connected",
+                _ => "live.lost",
+            };
+            self.note(kind, json!({ "service": service }), now)?;
+        }
+        Ok(())
+    }
+
+    fn show_live(&self) {
+        *self.live_shown.lock().unwrap() = self.live.as_ref().map(|show| LiveProgress {
+            service: show.service.clone(),
+            started: show.started,
+            phase: show.phase.clone(),
+            kbps: show.kbps(),
+            trouble: show.trouble(),
+        });
+    }
+
+    fn go_live(&mut self, service: &Service, key: &Secret, at: Instant) -> Outcome {
+        if self.live.is_some() {
+            self.news.say("You are live already");
+            return Ok(());
+        }
+        let Some((frame, fps)) = self
+            .feed
+            .latest_frame(self.selector.current())
+            .zip(self.feed.fps())
+        else {
+            self.news.say("Cannot stream: there is no picture");
+            return Ok(());
+        };
+        let sound_rate = self.sound.input().map(|input| input.rate);
+        let broadcast = Broadcast::start(
+            service,
+            key,
+            at,
+            (&frame, fps),
+            sound_rate,
+            &self.encoder,
+            Quality {
+                kbps: self.config.live.bitrate,
+                height: self.config.live.height,
+                fps: self.config.live.fps,
+            },
+        )?;
+        let (recording, relay) = broadcast.split();
+        recording.push(frame, at);
+        self.feed.tape.insert_live(Rolling {
+            recording,
+            sound_rate,
+        });
+        // Never the key.
+        self.note("live.started", json!({ "service": service.name }), at)?;
+        self.live = Some(Show {
+            service: service.name.clone(),
+            started: at,
+            phase: Phase::Connecting,
+            relay,
+            looks: VecDeque::new(),
+        });
+        self.show_live();
+        Ok(())
+    }
+
+    /// `why` is only there if nobody asked for it to end.
+    fn end_live(&mut self, why: Option<String>, at: Instant) -> Outcome {
+        let (Some(show), Some(rolling)) = (self.live.take(), self.feed.tape.take_live()) else {
+            return Ok(());
+        };
+        self.show_live();
+        let seconds = at.saturating_duration_since(show.started).as_secs();
+        let behind = rolling.recording.behind();
+        let traffic = show.relay.traffic();
+        let slow = traffic.slow.as_secs();
+        let silent = (behind.filled as f64 / self.feed.fps().unwrap_or(60.0)) as u64;
+        let details = json!({
+            "service": show.service, "seconds": seconds, "lost": behind.lost, "why": why,
+            "megabytes": traffic.bytes / 1_000_000,
+            "connection_slow_seconds": slow, "device_silent_seconds": silent,
+        });
+        self.note("live.ended", details, at)?;
+        self.news.say(match why {
+            None if slow > 0 => format!(
+                "The stream to {} has ended. Your connection was too slow for {slow} s of it",
+                show.service
+            ),
+            None => format!("The stream to {} has ended", show.service),
+            Some(why) => format!("You are not live on {} any more: {why}", show.service),
+        });
+        // The last of it may take a moment to arrive.
+        thread::spawn(move || {
+            let _ = rolling.recording.stop(at);
+            show.relay.stop();
+        });
         Ok(())
     }
 
@@ -613,7 +865,14 @@ impl Worker {
         fs::create_dir_all(video.parent().unwrap_or(&folder))?;
 
         let sound_rate = self.sound.input().map(|input| input.rate);
-        let recording = Recording::start(&video, at, &frame, fps, sound_rate, &self.encoder)?;
+        let recording = Recording::start(
+            Output::File(video.clone()),
+            at,
+            &frame,
+            fps,
+            sound_rate,
+            &self.encoder,
+        )?;
         recording.push(frame, at);
         self.session = Some(Session::start(
             &self.log,

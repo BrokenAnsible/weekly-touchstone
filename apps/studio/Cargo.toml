@@ -13,12 +13,14 @@ touchstone-cover = { version = "0.1.0", path = "../../crates/cover" }
 touchstone-curtain = { version = "0.1.0", path = "../../crates/curtain" }
 touchstone-edit = { version = "0.1.0", path = "../../crates/edit" }
 touchstone-library = { version = "0.1.0", path = "../../crates/library" }
+touchstone-live = { version = "0.1.0", path = "../../crates/live" }
 touchstone-log = { version = "0.1.0", path = "../../crates/log" }
 touchstone-media = { version = "0.1.0", path = "../../crates/media" }
 touchstone-music = { version = "0.1.0", path = "../../crates/music" }
 touchstone-overlay = { version = "0.1.0", path = "../../crates/overlay" }
 touchstone-play = { version = "0.1.0", path = "../../crates/play" }
 touchstone-record = { version = "0.1.0", path = "../../crates/record" }
+touchstone-secrets = { version = "0.1.0", path = "../../crates/secrets" }
 
 # Rune is pre-release, so this stays pinned to one tested commit.
 [dependencies.rune]

@@ -1,4 +1,4 @@
-//! Your own voice, while a character speaks for you. The microphone is only open then.
+//! Your own voice next to a game. The microphone is only open while you are on the air.
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -18,9 +18,8 @@ use crate::sound::loudness;
 /// What its volume is remembered by.
 pub const YOURS: &str = "your voice";
 /// What recordings expect.
-const RATE: u32 = 48_000;
+pub const RATE: u32 = 48_000;
 const LOOK_EVERY: Duration = Duration::from_millis(50);
-const RETRY_EVERY: Duration = Duration::from_secs(3);
 const GONE_AFTER: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,17 +33,11 @@ pub struct Heard {
 #[derive(Clone, Default)]
 pub struct Voice(Arc<Mutex<Option<Heard>>>);
 
-/// Whether a microphone of its own is needed now. A webcam already comes with your voice.
+/// Whether a microphone of its own is needed now. A webcam comes with one.
 fn is_needed(selector: &Selector, feed: &Feed) -> bool {
-    // Nobody should hear you getting ready.
-    if feed.curtain.is_down() {
-        return false;
-    }
-    match selector.source().map(|source| source.kind) {
-        Some(Kind::DressingRoom) => true,
-        Some(Kind::Capture) => feed.overlay.showing().is_some_and(|on| on.is_moving),
-        Some(Kind::Webcam) | None => false,
-    }
+    let kind = selector.source().map(|source| source.kind);
+    let has_none = matches!(kind, Some(Kind::DressingRoom | Kind::Capture));
+    has_none && feed.is_on_air(selector.current())
 }
 
 impl Voice {
@@ -67,10 +60,8 @@ impl Voice {
             false => SoundChoice::Named(device.into()),
         };
         thread::spawn(move || {
-            let mut last_error = String::new();
             loop {
                 if !is_needed(&selector, &feed) {
-                    last_error.clear();
                     thread::sleep(LOOK_EVERY);
                     continue;
                 }
@@ -80,12 +71,11 @@ impl Voice {
                 feed.cast.say(0.0);
                 feed.tape.pause_voice();
                 let Err(error) = result else { continue };
-                let error = error.to_string();
-                if error != last_error {
-                    news.say(format!("Cannot hear your voice: {error}"));
-                    last_error = error;
-                }
-                thread::sleep(RETRY_EVERY);
+                // The sign must not say that someone hears you.
+                feed.mic.off();
+                news.say(format!(
+                    "You are off the air. Your microphone failed: {error}"
+                ));
             }
         });
     }
@@ -130,7 +120,7 @@ impl Voice {
 }
 
 /// Brings stereo sound of any rate to the one that recordings use.
-struct Even {
+pub struct Even {
     /// How far to go in the sound that comes in for each frame that goes out.
     step: f64,
     /// Where the next frame lies, counted from `last`.
@@ -139,7 +129,7 @@ struct Even {
 }
 
 impl Even {
-    fn new(rate: u32) -> Self {
+    pub fn new(rate: u32) -> Self {
         Self {
             step: f64::from(rate) / f64::from(RATE),
             at: 1.0,
@@ -147,7 +137,7 @@ impl Even {
         }
     }
 
-    fn out(&mut self, samples: &[f32]) -> Vec<f32> {
+    pub fn out(&mut self, samples: &[f32]) -> Vec<f32> {
         if self.step == 1.0 {
             return samples.to_vec();
         }

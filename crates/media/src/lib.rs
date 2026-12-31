@@ -102,6 +102,49 @@ impl Encoder {
         args
     }
 
+    /// The same for a live stream, which has to stay at one size all the time.
+    pub fn live_args(&self, filter: &str, keyframe_every: u32, kbps: u32) -> Vec<String> {
+        let (format, codec): (&str, &[&str]) = match self {
+            Self::Nvenc => (
+                "format=yuv420p",
+                &[
+                    "h264_nvenc",
+                    "-preset",
+                    "p5",
+                    "-rc",
+                    "cbr",
+                    "-bf",
+                    "2",
+                    // Also when the picture is black, or services think something is wrong.
+                    "-cbr_padding",
+                    "1",
+                    "-strict_gop",
+                    "1",
+                ],
+            ),
+            Self::Vaapi(_) => ("format=nv12,hwupload", &["h264_vaapi", "-rc_mode", "CBR"]),
+            Self::X264 => (
+                "format=yuv420p",
+                &[
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-x264-params",
+                    "nal-hrd=cbr",
+                    "-bf",
+                    "2",
+                ],
+            ),
+        };
+        let mut args = vec!["-vf".into(), format!("{filter},{format}"), "-c:v".into()];
+        args.extend(codec.iter().map(|arg| arg.to_string()));
+        args.extend(["-g".into(), keyframe_every.to_string()]);
+        for (name, size) in [("-b:v", kbps), ("-maxrate", kbps), ("-bufsize", kbps)] {
+            args.extend([name.into(), format!("{size}k")]);
+        }
+        args
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Nvenc => "NVENC",

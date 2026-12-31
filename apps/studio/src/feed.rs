@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 
 use rune::{Pixels, Waker};
 use touchstone_capture::{Frame, RgbaImage, Source};
+use touchstone_core::Kind;
 use touchstone_cover::Cover;
 use touchstone_curtain::Curtain;
 use touchstone_overlay::{Anchor, Moving, Overlay, Placement};
 
 use crate::cast::Cast;
+use crate::mic::Mic;
 use crate::playlist::Playlist;
 use crate::recorder::Tape;
 use crate::selector::Selector;
@@ -55,6 +57,9 @@ pub struct Feed {
     /// On top of what is covered, and part of the picture just the same.
     pub overlay: Overlay,
     pub cast: Cast,
+    pub mic: Mic,
+    /// Whether a webcam starts covered.
+    pub caps: bool,
     /// The Green Room: in front of what is covered, but behind the overlay.
     pub curtain: Curtain,
     pub playlist: Playlist,
@@ -76,6 +81,8 @@ impl Feed {
             cover,
             overlay: Overlay::default(),
             cast: Cast::default(),
+            mic: Mic::default(),
+            caps: true,
             curtain: Curtain::default(),
             playlist: Playlist::default(),
             lively: Arc::new(Mutex::new(Instant::now())),
@@ -176,14 +183,30 @@ impl Feed {
         });
     }
 
+    /// Whether your microphone should be open. Nobody should hear you getting ready behind
+    /// the curtain.
+    pub fn is_on_air(&self, place: usize) -> bool {
+        self.mic.is_on(place) && !self.curtain.is_down()
+    }
+
     /// Reads whichever source is on. One that fails or is unplugged is tried again.
     pub fn start(&self, selector: Selector, waker: Waker) {
         self.keep_curtain_moving();
         let feed = self.clone();
         thread::spawn(move || {
+            let mut before = None;
             loop {
                 let place = selector.current();
-                let result = match selector.source() {
+                let source = selector.source();
+                if before != Some(place) {
+                    before = Some(place);
+                    let webcam = |source: &Source| source.kind == Kind::Webcam;
+                    match feed.caps && source.as_ref().is_some_and(webcam) {
+                        true => feed.cover.put_cap_on(),
+                        false => feed.cover.take_cap_off(),
+                    }
+                }
+                let result = match source {
                     Some(source) if source.is_dressing_room() => {
                         feed.run_room(place, &selector, &waker);
                         Ok(())

@@ -6,6 +6,8 @@ mod clips;
 mod commercials;
 mod feed;
 mod level;
+mod live_box;
+mod mic;
 mod music_box;
 mod news;
 mod placing;
@@ -26,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use commercials::{Change, CommercialBox, minutes};
 use feed::{Feed, Status};
+use live_box::{Answer, LiveBox};
 use music_box::{Choice, MusicBox};
 use news::News;
 use placing::{Picked, PictureBox, Placed, Placing};
@@ -42,10 +45,13 @@ use touchstone_core::{Config, Keys, MusicMode};
 use touchstone_cover::{Cover, Part, Showing};
 use touchstone_curtain::{Spot, intro_of, intro_seconds, videos};
 use touchstone_library::Kind;
+use touchstone_live::{Phase, Service};
+use touchstone_log::EventLog;
 use touchstone_media::audio_tracks;
 use touchstone_music::{Deck, Playing, title};
 use touchstone_overlay::{Showing as OverlayShowing, pictures};
 use touchstone_record::Behind;
+use touchstone_secrets::{SecretStore, System};
 use viewer_screen::ViewerScreen;
 use voice::{Voice, YOURS};
 
@@ -78,6 +84,9 @@ struct Studio {
     record_with_intro: Option<Option<Instant>>,
     playlist_box: Option<PlaylistBox>,
     commercial_box: Option<CommercialBox>,
+    live_box: Option<LiveBox>,
+    /// How the stream is doing, and what to say about it.
+    live: Option<(Phase, String)>,
     video_box: Option<PictureBox>,
     recorder: Recorder,
     /// Taken by the recorder thread when it starts.
@@ -101,6 +110,8 @@ struct Studio {
     progress: Option<String>,
     meter: Meter,
     voice_meter: Option<Meter>,
+    /// Whether you are on the air.
+    is_live: bool,
     moods: Option<String>,
     tags: Vec<String>,
     music: Playing,
@@ -124,6 +135,8 @@ struct Bindings {
     clip: Chord,
     screenshot: Chord,
     listen: Chord,
+    on_air: Chord,
+    go_live: Chord,
     viewer: Chord,
     tags: Chord,
     music: Chord,
@@ -155,6 +168,8 @@ impl Bindings {
             clip: chord("clip", &keys.clip)?,
             screenshot: chord("screenshot", &keys.screenshot)?,
             listen: chord("listen", &keys.listen)?,
+            on_air: chord("on_air", &keys.on_air)?,
+            go_live: chord("go_live", &keys.go_live)?,
             viewer: chord("viewer", &keys.viewer)?,
             tags: chord("tags", &keys.tags)?,
             music: chord("music", &keys.music)?,
@@ -209,7 +224,8 @@ impl Studio {
         let (sender, inbox) = mpsc::channel();
         let (recorder, commands) = Recorder::new();
         let cover = Cover::new(config.blur.edge, config.blur.lines.clone());
-        let feed = Feed::new(cover);
+        let mut feed = Feed::new(cover);
+        feed.caps = config.blur.webcam_cap;
         let (tape, writer) = (feed.tape.clone(), recorder.clone());
         let deck = Deck::new(
             config.music.folder(),
@@ -272,6 +288,8 @@ impl Studio {
             record_with_intro: None,
             playlist_box: None,
             commercial_box: None,
+            live_box: None,
+            live: None,
             video_box: None,
             sound: Sound::default(),
             voice: Voice::default(),
@@ -289,6 +307,7 @@ impl Studio {
             progress: None,
             meter: Meter::default(),
             voice_meter: None,
+            is_live: false,
             moods: None,
             tags: Vec::new(),
             blur: Showing::default(),
@@ -333,12 +352,15 @@ impl Studio {
     }
 
     fn go_to(&mut self, number: u8) {
-        let recording = self.recorder.progress().is_some();
+        let recording = self.recorder.is_busy();
         if number == GREEN_ROOM {
             return self.enter_green_room();
         }
         if !self.in_green_room() || recording && number == DRESSING_ROOM {
             // The recorder knows whether this is allowed right now.
+            if !recording && self.selector.find(number) != Some(self.selector.current()) {
+                self.go_off_air();
+            }
             return self.recorder.send(Command::Choose(number));
         }
         if number == DRESSING_ROOM {
@@ -351,7 +373,10 @@ impl Studio {
         };
         if place != self.selector.current() {
             if recording {
-                self.news.say("Stop recording first, then switch sources");
+                self.news.say(match self.recorder.progress().is_some() {
+                    true => "Stop recording first, then switch sources",
+                    false => "End the stream first, then switch sources",
+                });
                 return;
             }
             let source = &self.selector.all()[place];
@@ -370,6 +395,71 @@ impl Studio {
         self.feed.curtain.raise(place);
     }
 
+    /// Asks before anyone can see anything.
+    fn ask_about_live(&mut self) {
+        if let Some(live) = self.recorder.live() {
+            self.live_box = Some(LiveBox::end(live.service));
+            return;
+        }
+        if self.in_dressing_room() {
+            return self.news.say("Go to your device or the Green Room first");
+        }
+        let log = touchstone_library::default_log_path().map(|path| EventLog::open(&path));
+        let Some(Ok(log)) = log else { return };
+        let services = touchstone_live::saved(&log).unwrap_or_default();
+        if services.is_empty() {
+            let words = "No service to stream to yet. In a terminal, run: touchstone streams add";
+            return self.news.say(words);
+        }
+        let last = touchstone_live::last_used(&log).ok().flatten();
+        self.live_box = Some(LiveBox::choose(services, last.as_deref()));
+    }
+
+    fn go_live(&self, service: Service) {
+        self.news
+            .say(format!("Getting the key for {}...", service.name));
+        let (recorder, news) = (self.recorder.clone(), self.news.clone());
+        // The password store may ask for its password first.
+        thread::spawn(move || match System.find(&service.secret_name()) {
+            Ok(Some(key)) => {
+                news.say(format!("Connecting to {}...", service.name));
+                recorder.send(Command::GoLive(service, key, Instant::now()));
+            }
+            Ok(None) => news.say(format!(
+                "The key for {} is gone. Run: touchstone streams add",
+                service.name
+            )),
+            Err(error) => news.say(format!("Not live: {error}")),
+        });
+    }
+
+    fn live_box_key(&mut self, event: &KeyEvent) -> bool {
+        let Some(live_box) = &mut self.live_box else {
+            return false;
+        };
+        match live_box.on_key(event) {
+            Answer::Nothing => return true,
+            Answer::Never => {}
+            Answer::End => self.recorder.send(Command::EndLive(Instant::now())),
+            Answer::Go(service) => self.go_live(service),
+        }
+        self.live_box = None;
+        true
+    }
+
+    fn go_off_air(&self) {
+        self.feed.mic.off();
+    }
+
+    /// Your microphone only ever goes on with this.
+    fn toggle_on_air(&self) {
+        if self.in_green_room() {
+            let words = "Your microphone stays off in the Green Room. Go to your device first";
+            return self.news.say(words);
+        }
+        self.feed.mic.toggle(self.selector.current());
+    }
+
     fn enter_green_room(&mut self) {
         let Some(device) = self.selector.all().get(self.last_device) else {
             return;
@@ -386,8 +476,9 @@ impl Studio {
             }
             self.feed.curtain.set_video(first);
         }
+        self.go_off_air();
         // Coming back from a break needs no welcome.
-        let is_break = self.recorder.progress().is_some();
+        let is_break = self.recorder.is_busy();
         let is_new = !self.in_green_room() && self.feed.curtain.level() == 0.0;
         let with_intro = is_new && self.begin_green_room(!is_break);
         if self.in_dressing_room() {
@@ -461,7 +552,8 @@ impl Studio {
         let video = self.feed.curtain.video();
         let has_intro = video.is_some_and(|video| intro_of(&video).is_some());
         let has_intro = has_intro || self.opening().is_some();
-        let can = self.in_green_room() && has_intro && self.recorder.progress().is_none();
+        // Nor should those who watch live see it twice.
+        let can = self.in_green_room() && has_intro && !self.recorder.is_busy();
         if can && self.record_with_intro.is_none() {
             self.begin_green_room(true);
             self.feed.curtain.hold();
@@ -980,6 +1072,20 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     if studio.feed.cast.wait(on_stage) {
         studio.feed.undress();
     }
+    let stream = studio.recorder.live().map(|live| {
+        let words = describe_live(&live, Instant::now());
+        (live.phase, words)
+    });
+    if stream != studio.live {
+        studio.live = stream;
+        changed = true;
+    }
+    let live = studio.feed.is_on_air(studio.selector.current());
+    if live != studio.is_live {
+        studio.is_live = live;
+        studio.recorder.send(Command::Mic(live, Instant::now()));
+        changed = true;
+    }
     let voice_meter = studio.voice.heard().map(|heard| Meter {
         label: describe_voice(studio, &heard.name),
         step: (heard.level * METER_STEPS).round() as u32,
@@ -1063,7 +1169,7 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         studio.choose_song(event);
         return true;
     }
-    if studio.green_box_key(event) {
+    if studio.live_box_key(event) || studio.green_box_key(event) {
         return true;
     }
     if let Some(picture_box) = &mut studio.picture_box {
@@ -1227,6 +1333,10 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
             let frame = studio.feed.latest_frame(studio.selector.current());
             screenshot::take(folder, frame, &studio.recorder, &studio.news);
         }
+    } else if is(&studio.keys.go_live) {
+        |studio| studio.ask_about_live()
+    } else if is(&studio.keys.on_air) {
+        |studio| studio.toggle_on_air()
     } else if is(&studio.keys.listen) {
         |studio| {
             let on = studio.sound.toggle_listening();
@@ -1273,6 +1383,12 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn open_viewer(studio: &mut Studio) {
+    if studio.recorder.live().is_some() {
+        studio
+            .news
+            .say("End the stream first, then open the viewer");
+        return;
+    }
     if studio.progress.is_some() {
         studio
             .news
@@ -1305,6 +1421,8 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
         None => line(describe(&studio.status), theme.text),
     };
     let dressing = studio.in_dressing_room();
+    let chosen = studio.selector.source();
+    let on_webcam = chosen.is_some_and(|source| source.kind == touchstone_core::Kind::Webcam);
     let hint = match message {
         Some(message) => message.into(),
         None if dressing => describe_room_keys(&studio.config.keys),
@@ -1330,13 +1448,12 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                 .gap(4.0)
                 .child(source_bar(studio))
                 .child(status)
-                .children((!dressing).then(|| meter("meter", &studio.meter, theme.text_secondary)))
+                .children(studio.live.as_ref().map(live_row))
                 .children(
-                    studio
-                        .voice_meter
-                        .as_ref()
-                        .map(|voice| meter("voice", voice, theme.text_secondary)),
+                    (!dressing && !on_webcam)
+                        .then(|| meter("meter", &studio.meter, theme.text_secondary)),
                 )
+                .child(mic_row(studio, on_webcam))
                 .children(studio.moods.clone().map(|moods| line(moods, theme.text)))
                 .child(line(tag_box::describe(&studio.tags), theme.text))
                 .child(match studio.was_down {
@@ -1368,6 +1485,8 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                     music_box.view()
                 } else if let Some(playlist_box) = &studio.playlist_box {
                     playlist_box.view()
+                } else if let Some(live_box) = &studio.live_box {
+                    live_box.view()
                 } else if let Some(commercial_box) = &studio.commercial_box {
                     commercial_box.view()
                 } else if let Some(video_box) = &studio.video_box {
@@ -1380,6 +1499,95 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                     line(hint, theme.text_secondary)
                 }),
         )
+}
+
+/// The sign that says whether anyone can hear you, and how loud you are.
+fn mic_row(studio: &Studio, on_webcam: bool) -> El {
+    let theme = tok::theme(true);
+    let key = studio.config.keys.on_air.to_uppercase();
+    let on_air = studio.feed.is_on_air(studio.selector.current());
+    let heard = match on_webcam {
+        true => Some(&studio.meter),
+        false => studio.voice_meter.as_ref(),
+    };
+    let row = row().gap(10.0).items_center().child(on_air_sign(on_air));
+    match heard.filter(|_| on_air) {
+        Some(heard) => row
+            .child(meter("voice", heard, theme.text_secondary))
+            .child(line(
+                format!("     {key}: go off air"),
+                theme.text_secondary,
+            )),
+        None if on_air => row.child(line("Opening your microphone...".into(), theme.text)),
+        None if studio.was_down => row.child(line(
+            "Your microphone stays off in the Green Room".into(),
+            theme.text_secondary,
+        )),
+        None => row.child(line(
+            format!("Your microphone is off      {key}: go on air"),
+            theme.text_secondary,
+        )),
+    }
+}
+
+/// Such as `00:12  YouTube`.
+fn describe_live(live: &recorder::LiveProgress, now: Instant) -> String {
+    let seconds = now.saturating_duration_since(live.started).as_secs();
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    let clock = match hours {
+        0 => format!("{minutes:02}:{:02}", seconds % 60),
+        _ => format!("{hours}:{minutes:02}:{:02}", seconds % 60),
+    };
+    match &live.phase {
+        Phase::Live => {
+            let speed = match live.kbps {
+                0 => String::new(),
+                kbps => format!("   {:.1} Mbit/s", f64::from(kbps) / 1000.0),
+            };
+            let trouble = match live.trouble {
+                None => "",
+                Some(recorder::Trouble::Connection) => "   your connection is too slow",
+                Some(recorder::Trouble::Device) => "   your device paused, so the picture stays",
+            };
+            format!("{}   {clock}{speed}{trouble}", live.service)
+        }
+        Phase::Lost(reason) => format!("{}   {clock}   trying to get back: {reason}", live.service),
+        Phase::Connecting | Phase::Refused(_) => live.service.clone(),
+    }
+}
+
+/// Whether people are watching. Only red once the service has said that it takes the stream.
+fn live_row((phase, words): &(Phase, String)) -> El {
+    let theme = tok::theme(true);
+    let sign = match phase {
+        Phase::Live => sign("LIVE", Some(Color::srgb_u8(220, 38, 38))),
+        Phase::Lost(_) => sign("NOT LIVE", None),
+        Phase::Connecting | Phase::Refused(_) => sign("CONNECTING", None),
+    };
+    row()
+        .gap(10.0)
+        .items_center()
+        .child(sign.key("live-sign").label("Stream"))
+        .child(line(words.clone(), theme.text))
+}
+
+/// Lit up in a color, or only an outline.
+fn sign(words: &str, lit: Option<Color>) -> El {
+    let white = Color::srgb_u8(255, 255, 255);
+    let sign = el().px(8.0).py(1.0).radius(4.0);
+    let sign = match lit {
+        Some(color) => sign.fill(color).border(1.0, color),
+        None => sign.border(1.0, white),
+    };
+    sign.child(line(words.into(), white))
+}
+
+fn on_air_sign(on: bool) -> El {
+    let sign = match on {
+        true => sign("ON AIR", Some(Color::srgb_u8(220, 38, 38))),
+        false => sign("OFF AIR", None),
+    };
+    sign.key("on-air").label("Microphone")
 }
 
 /// Every place and its number, with the one that is on lit up.
@@ -1478,7 +1686,7 @@ fn green_section(studio: &Studio) -> El {
         .fill(green_color().alpha(0.12))
         .child(line(
             format!(
-                "GREEN ROOM   {video}      {}: change      {start}      your microphone is off",
+                "GREEN ROOM   {video}      {}: change      {start}",
                 key(&keys.green_room_video)
             ),
             green_color(),
@@ -1626,6 +1834,10 @@ fn describe_music(music: &Playing, keys: &Keys) -> String {
 
 /// Such as `Blurred: bottom, left`, with the keys that change it.
 fn describe_blur(showing: &Showing, keys: &Keys) -> String {
+    if showing.is_cap {
+        let key = keys.blur_all.to_uppercase();
+        return format!("The cap is on your webcam      {key}: take it off");
+    }
     let now = match showing.parts.is_empty() {
         true => "Blur off".into(),
         false => {
@@ -1784,7 +1996,13 @@ mod tests {
 
     #[test]
     fn falling_behind_is_shown() {
-        let line = |waiting, lost| describe_behind(Behind { waiting, lost });
+        let line = |waiting, lost| {
+            describe_behind(Behind {
+                waiting,
+                lost,
+                filled: 0,
+            })
+        };
         assert_eq!(line(12, 0), "");
         assert_eq!(line(57, 0), "  |  50 pictures waiting");
         assert_eq!(

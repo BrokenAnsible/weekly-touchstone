@@ -78,7 +78,9 @@ touchstone-studio
 | `Ctrl+3` to `Ctrl+9` | Switch to a device |
 | `E` / `Shift+E` | In the Green Room: edit its playlist, or choose its video |
 | `1` to `9` | Change your character's mood |
-| `Shift+[` / `Shift+]` | Volume of your voice, while a character is on |
+| `O` | Go on the air or off it: your microphone |
+| `Shift+L` | Go live, or end the stream. It asks first |
+| `Shift+[` / `Shift+]` | Volume of your voice on a capture device |
 
 Use headphones with `M` if your sound input is a microphone, or it may squeal.
 
@@ -90,6 +92,55 @@ clipping.
 
 A capture device uses its own sound. A webcam uses its own microphone, or your default
 sound input if it has none.
+
+### Go on the air
+
+Your microphone is **off until you turn it on**, on every device and every time you start the
+studio. The sign above your tags shows it: a white **OFF AIR**, or a red **ON AIR**. `O`
+switches between them, also in the middle of a recording. While it is off, the microphone is not
+open at all.
+
+You go off the air when you change to another device or go into the Green Room, and stay off
+until you press `O` again. The log remembers when you were on the air in each recording.
+
+A webcam starts with a cap on: the whole picture is blurred, with a message on it, so nobody sees
+you before you are ready. `Shift+0` takes it off. If you do not want a cap, set
+`webcam_cap = false` under `[blur]` in the settings.
+
+### Stream live
+
+You can stream to YouTube, Twitch, Kick, Rumble or anything else that gives you an RTMP address
+and a stream key. That includes services such as Restream, which pass one stream on to several
+places. Save as many as you like. You stream to **one at a time**.
+
+Save a service in a terminal. It asks for the key, which stays invisible while you paste it:
+
+```sh
+touchstone streams add
+touchstone streams               # what you have saved
+touchstone streams remove Kick
+```
+
+**Keys are kept in your system's password store**, such as KDE Wallet or GNOME Keyring. They are
+never written to the settings or the log. Anyone with your key can stream as you, so if one gets
+out, reset it on the service's website and add it again.
+
+In the studio, `Shift+L` asks where to stream to. `Enter` goes live, and `Shift+L` again asks
+whether to end it. The sign turns red and says **LIVE** once the service has taken the stream.
+If the connection drops, it says **NOT LIVE** and keeps trying to get back.
+
+Next to it you see how much goes out and, if viewers see the stream stand still, why: **your
+connection is too slow**, or **your device paused**, as some do when the picture is black or a
+console starts. The last picture stays until the device is back.
+
+Viewers see and hear what you do, including the Green Room and everything you blur, and your
+microphone only while you are **ON AIR**. You can record at the same time, and a bad connection
+does not harm the recording. As with recording, you cannot switch devices while you are live.
+
+The picture is always sent as 720p at 60 pictures per second and 4500 kbit/s, whichever device
+it comes from. That looks good on most connections. For 1080p, set `height = 1080` and
+`bitrate = 6000` under `[live]` in the settings. The
+music you play is part of the stream, so use music that you may stream.
 
 ### Balance the sound
 
@@ -206,12 +257,11 @@ when they are the same size, loop, and start and end in the same pose.
 The **dressing room** is on `Ctrl+1`. Only your character is shown there and recording is
 off, so you can try things in peace. `P` changes the character, or reads its clips again.
 
-On a game, `P` puts the character on, and you move it like any overlay. Your microphone is on
-for as long as the character is, and off when it is not. Your voice goes on a track of its
-own, so changing a clip's music never removes it. Wear headphones, or the microphone hears the
+On a game, `P` puts the character on, and you move it like any overlay. It talks while you are on
+the air, so press `O` first. Your voice goes on a track of its own, so changing a clip's music never removes it. Wear headphones, or the microphone hears the
 game too. If the wrong microphone is used, name the right one under `[voice]` in the settings.
 
-On a webcam, the character uses the webcam's own sound.
+On a webcam, the character uses the webcam's own microphone.
 
 ### Let people wait in the Green Room
 
@@ -238,7 +288,7 @@ while the music fades into the game's sound.
   again. `,` and `.` in that list change how often. Your video waits under it. If a commercial
   has sound, your songs make way for it. Recordings have the commercials too.
 - The music you play during games waits, and carries on when the curtain goes up.
-- Your microphone is off in there. Your character stays on screen if you put it on.
+- Your microphone is off in there, and stays off when you leave. Your character stays on screen if you put it on.
 
 The device keeps running behind the curtain, so you can start recording in the Green Room and
 go straight into the game, or lower the curtain in the middle of a recording. The bar shows

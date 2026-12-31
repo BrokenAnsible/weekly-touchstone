@@ -47,6 +47,8 @@ pub struct Showing {
     pub parts: Vec<Part>,
     /// The words on the picture while everything is covered. May be empty.
     pub words: Option<String>,
+    /// Everything is covered because a webcam was turned on, not because of a key.
+    pub is_cap: bool,
 }
 
 /// Clones share the same state, so a key in the window reaches the camera at once.
@@ -87,12 +89,28 @@ impl Cover {
             false => state.showing.parts.retain(|other| *other != part),
         }
         if part == Part::Everything {
+            state.showing.is_cap = false;
             state.showing.words = on.then(|| pick(&state.lines, state.last.as_deref()));
             if on {
                 state.last = state.showing.words.clone();
             }
         }
         state.showing.clone()
+    }
+
+    /// Covers everything, like the cap on a lens, until someone uncovers it.
+    pub fn put_cap_on(&self) {
+        if !self.showing().parts.contains(&Part::Everything) {
+            self.toggle(Part::Everything);
+            self.0.lock().unwrap().showing.is_cap = true;
+        }
+    }
+
+    /// Does nothing if everything is covered for another reason.
+    pub fn take_cap_off(&self) {
+        if self.showing().is_cap {
+            self.toggle(Part::Everything);
+        }
     }
 
     /// Covers what should be covered. Returns whether the picture changed.
@@ -168,6 +186,27 @@ mod tests {
             }
         }
         most
+    }
+
+    #[test]
+    fn a_cap_stays_until_it_is_taken_off() {
+        let cover = Cover::new(15, vec!["Soon".into()]);
+        cover.toggle(Part::Top);
+        cover.put_cap_on();
+        assert!(cover.showing().is_cap);
+        assert_eq!(cover.showing().words.as_deref(), Some("Soon"));
+        // The key takes it off, and the rest stays.
+        cover.toggle(Part::Everything);
+        assert_eq!(cover.showing().parts, [Part::Top]);
+        assert!(!cover.showing().is_cap);
+        cover.put_cap_on();
+        cover.take_cap_off();
+        assert_eq!(cover.showing().parts, [Part::Top]);
+        // What someone covered on purpose is not uncovered.
+        cover.toggle(Part::Everything);
+        cover.put_cap_on();
+        cover.take_cap_off();
+        assert!(cover.showing().parts.contains(&Part::Everything));
     }
 
     #[test]

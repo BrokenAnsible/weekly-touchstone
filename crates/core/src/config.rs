@@ -22,6 +22,7 @@ pub struct Config {
     pub audio: Audio,
     pub folders: Folders,
     pub recording: Recording,
+    pub live: Live,
     pub music: Music,
     pub blur: Blur,
     pub voice: Voice,
@@ -113,6 +114,27 @@ pub struct Recording {
     pub encoder: EncoderChoice,
 }
 
+/// Streaming.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Live {
+    /// Of the picture, in thousands of bits per second.
+    pub bitrate: u32,
+    /// Of the picture, in pixels. It is always wide.
+    pub height: u32,
+    pub fps: u32,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            bitrate: 4500,
+            height: 720,
+            fps: 60,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EncoderChoice {
@@ -197,6 +219,8 @@ pub struct Blur {
     pub edge: u32,
     /// One of these is shown while the whole picture is blurred.
     pub lines: Vec<String>,
+    /// Whether a webcam starts with everything blurred.
+    pub webcam_cap: bool,
 }
 
 impl Default for Blur {
@@ -212,6 +236,7 @@ impl Default for Blur {
         Self {
             edge: 15,
             lines: lines.map(String::from).into(),
+            webcam_cap: true,
         }
     }
 }
@@ -266,6 +291,8 @@ pub struct Keys {
     pub game_louder: String,
     pub voice_softer: String,
     pub voice_louder: String,
+    pub on_air: String,
+    pub go_live: String,
     pub playlist: String,
     pub green_room_video: String,
     pub songs_earlier: String,
@@ -298,6 +325,8 @@ impl Default for Keys {
             game_louder: "]".into(),
             voice_softer: "shift+[".into(),
             voice_louder: "shift+]".into(),
+            on_air: "o".into(),
+            go_live: "shift+l".into(),
             playlist: "e".into(),
             green_room_video: "shift+e".into(),
             songs_earlier: ",".into(),
@@ -316,7 +345,7 @@ impl Default for Keys {
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 27] {
+    pub fn all(&self) -> [(&'static str, &str); 29] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -333,6 +362,8 @@ impl Keys {
             ("game_louder", &self.game_louder),
             ("voice_softer", &self.voice_softer),
             ("voice_louder", &self.voice_louder),
+            ("on_air", &self.on_air),
+            ("go_live", &self.go_live),
             ("playlist", &self.playlist),
             ("green_room_video", &self.green_room_video),
             ("songs_earlier", &self.songs_earlier),
@@ -472,6 +503,15 @@ impl Config {
         if !VOLUMES.contains(&config.music.volume) {
             return Err("music: volume must be 10, 25, 50, 75 or 100".into());
         }
+        if !(500..=50_000).contains(&config.live.bitrate) {
+            return Err("live: bitrate must be from 500 to 50000".into());
+        }
+        if ![480, 720, 1080, 1440, 2160].contains(&config.live.height) {
+            return Err("live: height must be 480, 720, 1080, 1440 or 2160".into());
+        }
+        if ![30, 60].contains(&config.live.fps) {
+            return Err("live: fps must be 30 or 60".into());
+        }
         if !(5..=50).contains(&config.blur.edge) {
             return Err("blur: edge must be from 5 to 50".into());
         }
@@ -597,6 +637,9 @@ mod tests {
             ("[keys]\nclip = \"3\"", "numbers choose moods"),
             ("[keys]\nclip = \"Ctrl+3\"", "numbers choose moods"),
             ("[blur]\nedge = 90", "5 to 50"),
+            ("[live]\nbitrate = 6", "500 to 50000"),
+            ("[live]\nheight = 900", "720"),
+            ("[live]\nfps = 15", "30 or 60"),
         ] {
             let error = Config::parse(text).unwrap_err();
             assert!(error.contains(problem), "{error}");

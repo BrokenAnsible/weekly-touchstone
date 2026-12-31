@@ -41,6 +41,14 @@ commercials = ""
 # "auto" picks the best one that works. Or choose "nvenc", "vaapi" or "x264".
 encoder = "auto"
 
+[live]
+# How much is sent while streaming, in thousands of bits per second. Your upload should be at least a third faster than this.
+bitrate = 4500
+# The picture is always this high, whichever device it comes from, at this many pictures per
+# second. For 1080, most services want a bitrate of 6000, which needs a good connection.
+height = 720
+fps = 60
+
 [music]
 # Put songs you have the rights to use in this folder. Empty means a `weekly-touchstone`
 # folder inside your Music folder.
@@ -74,6 +82,8 @@ lines = [
     "Skipping this cutscene",
     "Touching grass",
 ]
+# Whether a webcam starts with the whole picture blurred, until you uncover it.
+webcam_cap = true
 
 [keys]
 # A single key such as "r", or a combination such as "ctrl+shift+r".
@@ -92,9 +102,13 @@ louder = "="
 # Of the game or microphone. Each source remembers its own.
 game_softer = "["
 game_louder = "]"
-# Of your voice, while a character is on
+# Of your voice on a capture device
 voice_softer = "shift+["
 voice_louder = "shift+]"
+# Turns your microphone on and off
+on_air = "o"
+# Asks where to stream to, or whether to end the stream
+go_live = "shift+l"
 # In the Green Room
 playlist = "e"
 green_room_video = "shift+e"
