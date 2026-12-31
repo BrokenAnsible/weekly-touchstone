@@ -7,18 +7,23 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rune::{Pixels, Waker};
-use touchstone_capture::{Frame, Source};
+use touchstone_capture::{Frame, RgbaImage, Source};
 use touchstone_cover::Cover;
-use touchstone_overlay::Overlay;
+use touchstone_overlay::{Anchor, Moving, Overlay, Placement};
 
+use crate::cast::Cast;
 use crate::recorder::Tape;
 use crate::selector::Selector;
 
 const RETRY_EVERY: Duration = Duration::from_secs(2);
+const ROOM_SIZE: (u32, u32) = (1920, 1080);
+const ROOM_COLOR: [u8; 4] = [38, 34, 48, 255];
+const ROOM_EVERY: Duration = Duration::from_millis(33);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Starting,
+    DressingRoom,
     Live {
         device: String,
         width: u32,
@@ -45,6 +50,9 @@ pub struct Feed {
     pub cover: Cover,
     /// On top of what is covered, and part of the picture just the same.
     pub overlay: Overlay,
+    pub cast: Cast,
+    /// The character in the dressing room.
+    room: Overlay,
     hidden: Arc<AtomicBool>,
 }
 
@@ -58,6 +66,8 @@ impl Feed {
             tape: Tape::default(),
             cover,
             overlay: Overlay::default(),
+            cast: Cast::default(),
+            room: Overlay::default(),
             hidden: Arc::default(),
         }
     }
@@ -92,6 +102,34 @@ impl Feed {
         *self.status.lock().unwrap() = status;
     }
 
+    /// Lets a character into the dressing room, large and in the middle.
+    pub fn dress(&self, name: &str, moving: Arc<dyn Moving>) {
+        self.room.show_moving(name, moving);
+        self.room.place(Placement {
+            anchor: Anchor::Bottom,
+            size: 94.0,
+            ..Placement::first(false)
+        });
+    }
+
+    /// Shows only the character. No camera is on, and nothing here can be captured.
+    fn run_room(&self, place: usize, selector: &Selector, waker: &Waker) {
+        self.set_status(Status::DressingRoom);
+        waker();
+        let empty = {
+            let pixels = ROOM_COLOR.repeat((ROOM_SIZE.0 * ROOM_SIZE.1) as usize);
+            RgbaImage::from_raw(ROOM_SIZE.0, ROOM_SIZE.1, pixels).expect("it has this size")
+        };
+        while selector.current() == place {
+            if !self.hidden.load(Ordering::Relaxed) {
+                let mut image = empty.clone();
+                self.room.draw(&mut image);
+                self.picture.set(ROOM_SIZE.0, ROOM_SIZE.1, image.into_raw());
+            }
+            selector.wait_for_change(place, ROOM_EVERY);
+        }
+    }
+
     /// Forgets the source that was on, so nothing can be captured from it any more.
     pub fn clear(&self) {
         self.set_latest(None);
@@ -106,6 +144,10 @@ impl Feed {
             loop {
                 let place = selector.current();
                 let result = match selector.source() {
+                    Some(source) if source.is_dressing_room() => {
+                        feed.run_room(place, &selector, &waker);
+                        Ok(())
+                    }
                     Some(source) => feed.run(&source, place, &selector, &waker),
                     None => Err("no video device found. Run `touchstone setup` for help".into()),
                 };

@@ -1,7 +1,7 @@
 //! Choosing an overlay and moving it to where it should be. Viewers see every step,
 //! because the overlay is part of the picture.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rune::tok;
 use rune::{Chord, Color, El, KeyEvent, col, el, row};
@@ -98,7 +98,7 @@ impl Placing {
     }
 }
 
-/// The list where an overlay is chosen.
+/// The list where an overlay or a character is chosen.
 pub struct PictureBox {
     pictures: Vec<PathBuf>,
     index: usize,
@@ -131,7 +131,7 @@ impl PictureBox {
     pub fn view(&self) -> El {
         let theme = tok::theme(true);
         let title = format!(
-            "Choose an overlay, {} of {}.    J K: move    Enter: use it    Esc: cancel",
+            "Choose who or what goes on, {} of {}.    J K: move    Enter: use it    Esc: cancel",
             self.index + 1,
             self.pictures.len()
         );
@@ -148,7 +148,7 @@ impl PictureBox {
                 .px(8.0)
                 .py(2.0)
                 .radius(5.0)
-                .child(line(name(&self.pictures[index]), color))
+                .child(line(label(&self.pictures[index]), color))
                 .child(el().grow(1.0));
             if chosen {
                 entry = entry.fill(theme.control_off);
@@ -156,6 +156,14 @@ impl PictureBox {
             list = list.child(entry);
         }
         list
+    }
+}
+
+/// A character is a folder.
+fn label(path: &Path) -> String {
+    match path.is_dir() {
+        true => format!("{}  (character)", name(path)),
+        false => name(path),
     }
 }
 
@@ -167,10 +175,15 @@ pub fn describe(showing: Option<&Showing>, keys: &Keys) -> String {
     );
     match showing {
         None => format!("Overlay off      {overlay}: choose"),
-        Some(Showing { name, placement }) => {
+        Some(Showing {
+            name,
+            placement,
+            is_moving,
+        }) => {
+            let what = if *is_moving { "Character" } else { "Overlay" };
             let flipped = if placement.flipped { ", flipped" } else { "" };
             format!(
-                "Overlay: {name}, {}, {:.0}%{flipped}      {overlay}: take off   {place}: move",
+                "{what}: {name}, {}, {:.0}%{flipped}      {overlay}: take off   {place}: move",
                 placement.anchor.name(),
                 placement.size
             )
@@ -200,6 +213,7 @@ mod tests {
         let showing = Showing {
             name: "me.png".into(),
             placement: Placement::first(false),
+            is_moving: false,
         };
         assert_eq!(
             describe(Some(&showing), &keys),

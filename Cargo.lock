@@ -2468,6 +2468,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "touchstone-character"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "touchstone-capture",
+ "touchstone-media",
+ "touchstone-overlay",
+]
+
+[[package]]
 name = "touchstone-core"
 version = "0.1.0"
 dependencies = [
@@ -2566,6 +2576,7 @@ dependencies = [
  "rune",
  "serde_json",
  "touchstone-capture",
+ "touchstone-character",
  "touchstone-core",
  "touchstone-cover",
  "touchstone-edit",

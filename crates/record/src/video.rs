@@ -17,20 +17,22 @@ use crate::timeline::Timeline;
 
 /// A few seconds of video, to ride out short stalls.
 const QUEUE_FRAMES: usize = 180;
-const MUSIC_RATE: u32 = 48_000;
+/// For the music and the voice.
+const RATE: u32 = 48_000;
 /// How far behind to stay before filling a gap with silence. A real input may only be
 /// late. Where nothing is expected there is no reason to wait.
 const INPUT_PATIENCE: f64 = 1.0;
 const NO_INPUT_PATIENCE: f64 = 0.15;
 
-/// Three tracks: what was heard, then the game and the music apart, so that music can
-/// still be changed or taken out later.
+/// Four tracks: what was heard, then the game, the music and the voice apart, so that each
+/// can still be changed or taken out later.
 ///
 /// The music comes in as four channels: at full level, and at the volume it was heard.
 const TRACKS: &str = "[1:a]aresample=48000,asplit=2[game][apart];\
      [2:a]asplit=2[m1][m2];[m1]pan=stereo|c0=c0|c1=c1[full];\
      [m2]pan=stereo|c0=c2|c1=c3[heard];\
-     [game][heard]amix=inputs=2:duration=longest:normalize=0,\
+     [3:a]asplit=2[said][voice];\
+     [game][heard][said]amix=inputs=3:duration=longest:normalize=0,\
      alimiter=limit=0.97:level=0:latency=1[mix]";
 
 enum Message {
@@ -45,6 +47,7 @@ pub struct Recording {
     video: JoinHandle<io::Result<()>>,
     sound: Sound,
     music: Sound,
+    voice: Sound,
 }
 
 /// One stream of sound on its way to FFmpeg.
@@ -60,7 +63,8 @@ enum SoundMessage {
 
 impl Recording {
     /// Starts recording frames that look like `sample` to an MKV file, along with sound
-    /// at `sound_rate` samples per second if there is any. Music can come and go.
+    /// at `sound_rate` samples per second if there is any. Music and a voice can come and
+    /// go.
     pub fn start(
         path: &Path,
         started: Instant,
@@ -86,8 +90,8 @@ impl Recording {
         // FFmpeg has one stdin, which the video uses, so sound goes over connections that
         // never leave this computer.
         let mut listeners = Vec::new();
-        let rate = sound_rate.unwrap_or(MUSIC_RATE);
-        for (rate, layout) in [(rate, "stereo"), (MUSIC_RATE, "4.0")] {
+        let rate = sound_rate.unwrap_or(RATE);
+        for (rate, layout) in [(rate, "stereo"), (RATE, "4.0"), (RATE, "stereo")] {
             let listener = TcpListener::bind("127.0.0.1:0")?;
             command
                 .args(["-probesize", "32"])
@@ -99,6 +103,7 @@ impl Recording {
         command
             .args(["-filter_complex", TRACKS, "-map", "0:v"])
             .args(["-map", "[mix]", "-map", "[apart]", "-map", "[full]"])
+            .args(["-map", "[voice]"])
             // Lossless, and unlike AAC it adds no silence at the start, which would put
             // clip marks slightly off.
             .args([
@@ -111,7 +116,8 @@ impl Recording {
             ])
             .args(["-metadata:s:a:0", "title=Everything"])
             .args(["-metadata:s:a:1", "title=Game"])
-            .args(["-metadata:s:a:2", "title=Music"]);
+            .args(["-metadata:s:a:2", "title=Music"])
+            .args(["-metadata:s:a:3", "title=Voice"]);
         command
             // A keyframe every second makes the recording quick to jump around in.
             .args(encoder.output_args(&filter, fps.round().max(1.0) as u32))
@@ -126,11 +132,18 @@ impl Recording {
             Some(_) => INPUT_PATIENCE,
             None => NO_INPUT_PATIENCE,
         };
-        let music_listener = listeners.pop().expect("there are two");
-        let sound = listeners.pop().expect("there are two");
-        let sound = Sound::start(sound, &ended, started, Timeline::new(rate, 2), patience);
-        let music = Timeline::new(MUSIC_RATE, 4);
-        let music = Sound::start(music_listener, &ended, started, music, NO_INPUT_PATIENCE);
+        let mut listeners = listeners.into_iter();
+        let mut open = |timeline: Timeline, patience: Patience| {
+            let listener = listeners.next().expect("there is one for each");
+            Sound::start(listener, &ended, started, timeline, patience)
+        };
+        let sound = open(Timeline::new(rate, 2), Patience::same(patience));
+        let music = open(Timeline::new(RATE, 4), Patience::same(NO_INPUT_PATIENCE));
+        let voice = Patience {
+            before: NO_INPUT_PATIENCE,
+            after: INPUT_PATIENCE,
+        };
+        let voice = open(Timeline::new(RATE, 2), voice);
         let (frames, receiver) = mpsc::sync_channel(QUEUE_FRAMES);
         let video = thread::spawn(move || {
             let written = write_frames(stdin, &receiver, fps);
@@ -145,6 +158,7 @@ impl Recording {
             video,
             sound,
             music,
+            voice,
         })
     }
 
@@ -175,6 +189,11 @@ impl Recording {
         });
     }
 
+    /// Adds a voice, in 48 kHz stereo.
+    pub fn push_voice(&self, chunk: AudioChunk) {
+        self.voice.push(chunk);
+    }
+
     /// Whether FFmpeg has given up, for example because the disk is full.
     /// `stop` then says why.
     pub fn is_broken(&self) -> bool {
@@ -185,7 +204,7 @@ impl Recording {
     pub fn stop(self, at: Instant) -> io::Result<()> {
         let length = self.since_start(at);
         // The sound has to end first, because FFmpeg waits for all of it.
-        let writers = [self.sound, self.music].map(|sound| sound.stop(at));
+        let writers = [self.sound, self.music, self.voice].map(|sound| sound.stop(at));
         // If this fails the writer has already ended, and says why below.
         let _ = self.frames.send(Message::Stop(length));
         drop(self.frames);
@@ -202,13 +221,28 @@ impl Recording {
     }
 }
 
+/// How long to wait for sound: until the first of it, and from then on.
+struct Patience {
+    before: f64,
+    after: f64,
+}
+
+impl Patience {
+    fn same(patience: f64) -> Self {
+        Self {
+            before: patience,
+            after: patience,
+        }
+    }
+}
+
 impl Sound {
     fn start(
         listener: TcpListener,
         ended: &Arc<AtomicBool>,
         started: Instant,
         timeline: Timeline,
-        patience: f64,
+        patience: Patience,
     ) -> Self {
         let (chunks, receiver) = mpsc::channel();
         let ended = ended.clone();
@@ -258,14 +292,16 @@ fn write_sound(
     chunks: &Receiver<SoundMessage>,
     started: Instant,
     mut timeline: Timeline,
-    patience: f64,
+    patience: Patience,
 ) -> io::Result<()> {
     let mut samples = Vec::new();
+    let mut wait = patience.before;
     loop {
         samples.clear();
         let message = chunks.recv_timeout(Duration::from_millis(50));
         let done = match message {
             Ok(SoundMessage::Chunk(chunk)) => {
+                wait = patience.after;
                 timeline.place(
                     seconds(started, chunk.captured),
                     &chunk.samples,
@@ -276,7 +312,7 @@ fn write_sound(
             // FFmpeg holds the video back until it has matching sound. If the input was
             // unplugged, silence keeps things moving. Stay behind, in case it is only late.
             Err(RecvTimeoutError::Timeout) => {
-                timeline.pad_to(seconds(started, Instant::now()) - patience, &mut samples);
+                timeline.pad_to(seconds(started, Instant::now()) - wait, &mut samples);
                 false
             }
             Ok(SoundMessage::Stop(at)) => {
@@ -464,9 +500,17 @@ mod tests {
             if at >= 1000 {
                 recording.push_music(ms(at), &tone(0.8), 0.25);
             }
+            // And someone says something in the third quarter.
+            if (1000..1500).contains(&at) {
+                recording.push_voice(AudioChunk {
+                    captured: ms(at),
+                    samples: tone(0.3).into(),
+                });
+            }
         }
         recording.stop(ms(2000)).unwrap();
         let (mix, game, music) = (levels(&path, 0), levels(&path, 1), levels(&path, 2));
+        let voice = levels(&path, 3);
         let length = video_duration_ms(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
 
@@ -475,6 +519,8 @@ mod tests {
         assert!(near(mix[1], 20) && near(mix[6], 40), "mix {mix:?}");
         assert!(near(game[1], 20) && near(game[6], 20), "game {game:?}");
         assert!(near(music[1], 0) && near(music[6], 80), "music {music:?}");
+        assert!(near(mix[4], 70), "mix {mix:?}");
+        assert!(near(voice[4], 30) && near(voice[6], 0), "voice {voice:?}");
     }
 
     #[test]

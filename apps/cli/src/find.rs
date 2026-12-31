@@ -111,12 +111,12 @@ fn plan(devices: &[VideoDevice], before: &Sources, ask: &mut impl Ask) -> Source
         let guess = guess_kind(device);
         let question = match guess {
             Kind::Capture => "     This looks like a capture device. Is that right?",
-            Kind::Webcam => "     This looks like a webcam. Is that right?",
+            _ => "     This looks like a webcam. Is that right?",
         };
         let kind = match (ask.yes(question, true), guess) {
             (true, guess) => guess,
             (false, Kind::Capture) => Kind::Webcam,
-            (false, Kind::Webcam) => Kind::Capture,
+            (false, _) => Kind::Capture,
         };
         println!("     {}", describe_sound(device, kind));
         let name = ask.text("     What should I call it?", &free_name(kind, &sources));
@@ -152,14 +152,14 @@ fn describe_sound(device: &VideoDevice, kind: Kind) -> &'static str {
     match (device.own_sound(), kind) {
         (Some(_), _) => "Its sound comes from the same device.",
         (None, Kind::Webcam) => "It has no microphone, so I will use your default sound input.",
-        (None, Kind::Capture) => "I cannot find its sound, so it will be silent for now.",
+        (None, _) => "I cannot find its sound, so it will be silent for now.",
     }
 }
 
 fn free_name(kind: Kind, sources: &Sources) -> String {
     let base = match kind {
         Kind::Capture => "Capture",
-        Kind::Webcam => "Webcam",
+        _ => "Webcam",
     };
     let taken = |name: &str| sources.values().any(|source| source.name == name);
     let numbered = (2..).map(|n| format!("{base} {n}"));

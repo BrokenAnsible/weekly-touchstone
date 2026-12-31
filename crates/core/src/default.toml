@@ -3,7 +3,8 @@
 # Every line here is optional. Delete one to go back to the default.
 # Restart the app after making changes.
 
-# Where pictures and sound come from. In the app, press a source's number to switch to it.
+# Where pictures and sound come from. In the app, press Ctrl and a source's number
+# to switch to it.
 # `touchstone setup` finds your devices and writes these for you. Without any, the app
 # numbers whatever is connected.
 #
@@ -26,6 +27,9 @@ screenshots = ""
 # PNG and SVG pictures to lay over the game. Empty means an `overlays` folder inside
 # Pictures/weekly-touchstone.
 overlays = ""
+# A folder of clips for each character. Empty means a `characters` folder inside
+# Pictures/weekly-touchstone.
+characters = ""
 
 [recording]
 # "auto" picks the best one that works. Or choose "nvenc", "vaapi" or "x264".
@@ -43,6 +47,11 @@ short_seconds = 15
 mode = "repeat"
 # 10, 25, 50, 75 or 100
 volume = 25
+
+[voice]
+# The microphone that makes your character talk: part of its name. Empty means the one
+# your computer usually uses.
+device = ""
 
 [blur]
 # How far a blurred strip reaches into the picture, in percent. From 5 to 50.
@@ -74,6 +83,9 @@ louder = "="
 # Of the game or microphone. Each source remembers its own.
 game_softer = "["
 game_louder = "]"
+# Of your voice, while a character is on
+voice_softer = "shift+["
+voice_louder = "shift+]"
 overlay = "p"
 overlay_place = "shift+p"
 blur_top = "shift+5"

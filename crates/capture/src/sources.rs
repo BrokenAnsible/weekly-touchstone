@@ -67,6 +67,23 @@ pub fn sources(config: &Config) -> io::Result<Vec<Source>> {
 }
 
 impl Source {
+    /// A place without a camera, where a character is tried on.
+    pub fn dressing_room(number: u8) -> Self {
+        Self {
+            number,
+            name: "Dressing room".into(),
+            kind: Kind::DressingRoom,
+            video: String::new(),
+            audio: String::new(),
+            input: Input::default(),
+            wide: false,
+        }
+    }
+
+    pub fn is_dressing_room(&self) -> bool {
+        self.kind == Kind::DressingRoom
+    }
+
     pub fn video_device(&self) -> io::Result<VideoDevice> {
         find_video_device(&self.video)
     }
@@ -101,7 +118,7 @@ impl Source {
         match (own, self.kind) {
             (Some(own), _) => Ok(own),
             (None, Kind::Webcam) => Ok(SoundChoice::Default),
-            (None, Kind::Capture) => Err(io::Error::new(
+            (None, Kind::Capture | Kind::DressingRoom) => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{} has no sound of its own", self.name),
             )),

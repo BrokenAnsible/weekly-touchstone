@@ -24,6 +24,7 @@ pub struct Config {
     pub recording: Recording,
     pub music: Music,
     pub blur: Blur,
+    pub voice: Voice,
     pub keys: Keys,
 }
 
@@ -68,6 +69,9 @@ pub enum Kind {
     Capture,
     #[default]
     Webcam,
+    /// Where a character is tried on. The app adds it by itself.
+    #[serde(skip)]
+    DressingRoom,
 }
 
 impl Kind {
@@ -75,6 +79,7 @@ impl Kind {
         match self {
             Self::Capture => "capture",
             Self::Webcam => "webcam",
+            Self::DressingRoom => "dressing room",
         }
     }
 }
@@ -97,6 +102,7 @@ pub struct Folders {
     recordings: String,
     screenshots: String,
     overlays: String,
+    characters: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -161,6 +167,14 @@ impl Music {
             false => None,
         }
     }
+}
+
+/// Your own voice, for a character.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Voice {
+    /// Part of the microphone's name. Empty means the usual one.
+    pub device: String,
 }
 
 /// Hiding things from viewers.
@@ -238,6 +252,8 @@ pub struct Keys {
     pub louder: String,
     pub game_softer: String,
     pub game_louder: String,
+    pub voice_softer: String,
+    pub voice_louder: String,
     pub overlay: String,
     pub overlay_place: String,
     pub blur_top: String,
@@ -263,6 +279,8 @@ impl Default for Keys {
             louder: "=".into(),
             game_softer: "[".into(),
             game_louder: "]".into(),
+            voice_softer: "shift+[".into(),
+            voice_louder: "shift+]".into(),
             overlay: "p".into(),
             overlay_place: "shift+p".into(),
             blur_top: "shift+5".into(),
@@ -276,7 +294,7 @@ impl Default for Keys {
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 20] {
+    pub fn all(&self) -> [(&'static str, &str); 22] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -291,6 +309,8 @@ impl Keys {
             ("louder", &self.louder),
             ("game_softer", &self.game_softer),
             ("game_louder", &self.game_louder),
+            ("voice_softer", &self.voice_softer),
+            ("voice_louder", &self.voice_louder),
             ("overlay", &self.overlay),
             ("overlay_place", &self.overlay_place),
             ("blur_top", &self.blur_top),
@@ -314,12 +334,21 @@ impl Folders {
 
     /// Pictures to lay over the game. Next to the screenshots unless set.
     pub fn overlays(&self) -> Option<PathBuf> {
-        let pictures = choose(&self.overlays, dirs::picture_dir(), "Pictures")?;
-        Some(match self.overlays.is_empty() {
-            true => pictures.join("overlays"),
-            false => pictures,
-        })
+        beside_pictures(&self.overlays, "overlays")
     }
+
+    /// A folder of clips for each character. Next to the screenshots unless set.
+    pub fn characters(&self) -> Option<PathBuf> {
+        beside_pictures(&self.characters, "characters")
+    }
+}
+
+fn beside_pictures(chosen: &str, name: &str) -> Option<PathBuf> {
+    let folder = choose(chosen, dirs::picture_dir(), "Pictures")?;
+    Some(match chosen.is_empty() {
+        true => folder.join(name),
+        false => folder,
+    })
 }
 
 fn choose(chosen: &str, system: Option<PathBuf>, name: &str) -> Option<PathBuf> {
@@ -402,10 +431,14 @@ impl Config {
             return Err("blur: edge must be from 5 to 50".into());
         }
         let keys = config.keys.all();
-        let is_number = |key: &str| matches!(key.trim().as_bytes(), [b'1'..=b'9']);
+        let is_number = |key: &str| {
+            let key = key.trim().to_lowercase();
+            let key = key.strip_prefix("ctrl+").unwrap_or(&key);
+            matches!(key.as_bytes(), [b'1'..=b'9'])
+        };
         if let Some((action, key)) = keys.iter().find(|(_, key)| is_number(key)) {
             return Err(format!(
-                "keys: {action} uses \"{key}\", but numbers choose sources"
+                "keys: {action} uses \"{key}\", but numbers choose moods and sources"
             ));
         }
         for (index, (action, key)) in keys.iter().enumerate() {
@@ -516,7 +549,8 @@ mod tests {
         for (text, problem) in [
             ("[sources.10]\nvideo = \"x\"", "1 to 9"),
             ("[sources.1]\nname = \"x\"", "sources.1"),
-            ("[keys]\nclip = \"3\"", "numbers choose sources"),
+            ("[keys]\nclip = \"3\"", "numbers choose moods"),
+            ("[keys]\nclip = \"Ctrl+3\"", "numbers choose moods"),
             ("[blur]\nedge = 90", "5 to 50"),
         ] {
             let error = Config::parse(text).unwrap_err();

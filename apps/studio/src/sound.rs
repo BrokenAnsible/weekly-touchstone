@@ -7,7 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use touchstone_capture::Source;
+use touchstone_character::Ears;
+use touchstone_core::Kind;
 
+use crate::cast::Cast;
 use crate::level::{Level, Volumes};
 use crate::news::News;
 use crate::recorder::Tape;
@@ -73,14 +76,20 @@ impl Sound {
 
     /// Keeps the sound of whichever source is on open, coming back to it if it is
     /// unplugged.
-    pub fn start(&self, selector: Selector, tape: Tape, news: News) {
+    pub fn start(&self, selector: Selector, tape: Tape, cast: Cast, news: News) {
         let sound = self.clone();
         thread::spawn(move || {
             let mut last_error = String::new();
             loop {
                 let place = selector.current();
                 let result = match selector.source() {
-                    Some(source) => sound.run(&source, place, &selector, &tape, &news),
+                    // Nothing plays in there. Your voice is heard elsewhere.
+                    Some(source) if source.is_dressing_room() => {
+                        sound.clear();
+                        selector.wait_for_change(place, RETRY_EVERY);
+                        continue;
+                    }
+                    Some(source) => sound.run(&source, place, &selector, &tape, &cast, &news),
                     None => Err(io::Error::other("there is no source")),
                 };
                 if selector.current() != place {
@@ -108,6 +117,7 @@ impl Sound {
         place: usize,
         selector: &Selector,
         tape: &Tape,
+        cast: &Cast,
         news: &News,
     ) -> io::Result<()> {
         let source = chosen.open_sound()?;
@@ -126,6 +136,8 @@ impl Sound {
         let mut monitor = None;
         let mut volume = Level::new(self.volumes.of(&chosen.name), source.rate);
         let mut level: f32 = 0.0;
+        // A webcam comes with your voice, which a character on top of it can use.
+        let mut ears = (chosen.kind == Kind::Webcam).then(Ears::default);
         let mut last_heard = Instant::now();
         loop {
             let chunk = source.next_chunk(Duration::from_millis(200))?;
@@ -153,6 +165,9 @@ impl Sound {
                 continue;
             };
             last_heard = Instant::now();
+            if let Some(ears) = &mut ears {
+                cast.say(ears.hear(&chunk.samples, source.rate));
+            }
             volume.apply(
                 self.volumes.of(&chosen.name),
                 Arc::make_mut(&mut chunk.samples),
@@ -170,7 +185,7 @@ impl Sound {
 
 /// The loudest sample on a scale where equal steps sound equal: 0 is silent, 1 is as
 /// loud as it can go.
-fn loudness(samples: &[f32]) -> f32 {
+pub fn loudness(samples: &[f32]) -> f32 {
     let peak = samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
     (1.0 - 20.0 * peak.log10() / FLOOR_DB).clamp(0.0, 1.0)
 }

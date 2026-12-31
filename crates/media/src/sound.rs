@@ -14,6 +14,12 @@ const SONG_LOUDNESS: f64 = -16.0;
 const LISTEN_SECONDS: &str = "120";
 const FADE_SECONDS: f64 = 0.5;
 
+/// Recordings that keep their tracks apart have the game here.
+const GAME: usize = 1;
+/// And whatever was said over it here, if they are new enough. It belongs with the game, so
+/// changing the music never takes it out.
+const VOICE: usize = 3;
+
 /// What a clip sounds like.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SoundPlan {
@@ -63,6 +69,11 @@ impl SoundPlan {
     fn args_for(&self, tracks: usize, level_db: f64, part: Part) -> Option<SoundArgs> {
         let length = (part.end_ms - part.from_ms) as f64 / 1000.0;
         let track = |number: usize| match number < tracks {
+            true if number == GAME && VOICE < tracks => format!(
+                "[0:a:{GAME}][0:a:{VOICE}]amix=inputs=2:duration=longest:normalize=0,\
+                 alimiter=limit=0.97:level=0:latency=1,\
+                 aresample=48000,aformat=channel_layouts=stereo"
+            ),
             true => format!("[0:a:{number}]aresample=48000,aformat=channel_layouts=stereo"),
             false => format!("anullsrc=r=48000:cl=stereo,atrim=duration={length:.3}"),
         };
@@ -237,6 +248,22 @@ mod tests {
         };
         let args = plan.args_for(1, 0.0, PART).unwrap();
         assert_eq!(args.filter.matches("anullsrc").count(), 2);
+    }
+
+    #[test]
+    fn the_voice_stays_with_the_game() {
+        let filter = |plan: SoundPlan, tracks| plan.args_for(tracks, 0.0, PART).unwrap().filter;
+        assert!(filter(SoundPlan::Track(1), 4).contains("[0:a:1][0:a:3]amix"));
+        // What was heard has it already.
+        assert!(!filter(SoundPlan::Track(0), 4).contains("0:a:3"));
+        let louder = SoundPlan::WithTrack {
+            game: 1,
+            music: 2,
+            volume: 100,
+        };
+        assert!(filter(louder, 4).contains("[0:a:1][0:a:3]amix"));
+        // From before there were voices.
+        assert!(!filter(SoundPlan::Track(1), 3).contains("0:a:3"));
     }
 
     #[test]

@@ -22,6 +22,9 @@ opt-level = 3
 [profile.dev.package.touchstone-overlay]
 opt-level = 3
 
+[profile.dev.package.touchstone-character]
+opt-level = 3
+
 [profile.dev.package.png]
 opt-level = 3
 

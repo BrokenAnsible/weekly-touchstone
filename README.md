@@ -70,18 +70,20 @@ touchstone-studio
 | `-` / `=` | Music volume: 10, 25, 50, 75 or 100% |
 | `N` | Next song |
 | `Shift+B` | Music mode: repeat, playlist or random |
-| `P` | Put your overlay on, or take it off |
+| `P` | Put your overlay or character on, or take it off |
 | `Shift+P` | Move or resize the overlay |
 | `Shift+5` / `6` / `7` / `8` | Blur the top, bottom, right or left edge |
 | `Shift+0` | Blur everything, with a message on top |
-| `1` to `9` | Switch to another source |
+| `Ctrl+1` to `Ctrl+9` | Switch to another source |
+| `1` to `9` | Change your character's mood |
+| `Shift+[` / `Shift+]` | Volume of your voice, while a character is on |
 
 Use headphones with `M` if your sound input is a microphone, or it may squeal.
 
 ### Switch between devices
 
-Each capture device or webcam is a numbered source, shown above the sound meter. Press its
-number to switch to it, and its sound comes along. You cannot switch while recording or
+Each capture device or webcam is a numbered source, shown above the sound meter. Press
+`Ctrl` and its number to switch to it, and its sound comes along. You cannot switch while recording or
 clipping.
 
 A capture device uses its own sound. A webcam uses its own microphone, or your default
@@ -179,6 +181,35 @@ like the screen, such as a 1920x1080 frame, cover it exactly as you drew them.
 The overlay is part of your recordings, clips and screenshots, and viewers see it move
 while you place it. A PNG about twice as tall as you need looks sharpest. An SVG is sharp at
 any size.
+
+### Let a character talk for you
+
+A character is a folder of short clips with a transparent background, one for each mood. Put
+the folder in `~/Pictures/weekly-touchstone/characters`:
+
+```
+characters/
+  Elf/
+    idle.webm         how it looks when nothing is going on
+    talk.webm         the same, while you talk
+    smile.webm        another mood
+    smile-talk.webm   and talking in that mood
+```
+
+Name moods as you like. `1` is always `idle`, and the app shows the number of each. Without
+a clip for talking, the character bounces along with your voice instead, so even a single
+`idle.png` works. WebM (VP9), MOV, APNG, PNG, GIF and WebP can be transparent. Clips look best
+when they are the same size, loop, and start and end in the same pose.
+
+The **dressing room** is the last source. Only your character is shown there and recording is
+off, so you can try things in peace. `P` changes the character, or reads its clips again.
+
+On a game, `P` puts the character on, and you move it like any overlay. Your microphone is on
+for as long as the character is, and off when it is not. Your voice goes on a track of its
+own, so changing a clip's music never removes it. Wear headphones, or the microphone hears the
+game too. If the wrong microphone is used, name the right one under `[voice]` in the settings.
+
+On a webcam, the character uses the webcam's own sound.
 
 ### Blur what viewers should not see
 

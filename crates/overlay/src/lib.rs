@@ -35,11 +35,23 @@ pub fn name(path: &Path) -> String {
     name.to_string_lossy().into()
 }
 
+/// Something that looks different from one moment to the next, such as a character.
+pub trait Moving: Send + Sync {
+    /// Its width divided by its height.
+    fn shape(&self) -> f32;
+
+    /// How it looks now, with colors multiplied by how solid they are. Never waits, so this
+    /// may still have the size that was wanted before. Anything taller than asked for
+    /// belongs above it.
+    fn picture(&self, size: (u32, u32), flipped: bool) -> Arc<RgbaImage>;
+}
+
 /// What is on the picture now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Showing {
     pub name: String,
     pub placement: Placement,
+    pub is_moving: bool,
 }
 
 /// Clones share the same state, so a key in the window reaches the camera at once.
@@ -59,19 +71,40 @@ struct State {
 struct Shown {
     name: String,
     placement: Placement,
-    art: Arc<Art>,
+    art: Look,
     /// The art at the size it is needed.
     drawn: Arc<RgbaImage>,
     drawn_flipped: bool,
+}
+
+#[derive(Clone)]
+enum Look {
+    Still(Arc<Art>),
+    Moving(Arc<dyn Moving>),
+}
+
+impl Look {
+    fn shape(&self) -> f32 {
+        match self {
+            Self::Still(art) => art.shape(),
+            Self::Moving(moving) => moving.shape(),
+        }
+    }
 }
 
 impl Shown {
     /// Draws the art again if its size or direction is no longer right.
     fn refresh(&mut self, under: (u32, u32)) {
         let size = self.placement.pixels(self.art.shape(), under.1);
-        if self.drawn.dimensions() != size || self.placement.flipped != self.drawn_flipped {
-            self.drawn = Arc::new(self.art.draw(size.0, size.1, self.placement.flipped));
-            self.drawn_flipped = self.placement.flipped;
+        let flipped = self.placement.flipped;
+        match &self.art {
+            Look::Moving(moving) => self.drawn = moving.picture(size, flipped),
+            Look::Still(art) => {
+                if self.drawn.dimensions() != size || flipped != self.drawn_flipped {
+                    self.drawn = Arc::new(art.draw(size.0, size.1, flipped));
+                    self.drawn_flipped = flipped;
+                }
+            }
         }
     }
 }
@@ -87,23 +120,33 @@ impl Overlay {
         state.shown.as_ref().map(|shown| Showing {
             name: shown.name.clone(),
             placement: shown.placement,
+            is_moving: matches!(shown.art, Look::Moving(_)),
         })
     }
 
     /// Puts a picture where it was last left. Returns whether it has been placed before.
     pub fn show(&self, path: &Path) -> io::Result<bool> {
         let art = Art::load(path)?;
-        let name = name(path);
+        let full_frame = art.full_frame;
+        Ok(self.put_on(name(path), full_frame, Look::Still(Arc::new(art))))
+    }
+
+    /// The same for something that moves.
+    pub fn show_moving(&self, name: &str, moving: Arc<dyn Moving>) -> bool {
+        self.put_on(name.into(), false, Look::Moving(moving))
+    }
+
+    fn put_on(&self, name: String, full_frame: bool, art: Look) -> bool {
         let known = self.0.lock().unwrap().places.get(&name).copied();
-        let placement = known.unwrap_or_else(|| Placement::first(art.full_frame));
+        let placement = known.unwrap_or_else(|| Placement::first(full_frame));
         self.swap(Shown {
             name,
             placement,
-            art: Arc::new(art),
+            art,
             drawn: Arc::default(),
             drawn_flipped: false,
         });
-        Ok(known.is_some())
+        known.is_some()
     }
 
     pub fn hide(&self) {
@@ -158,10 +201,12 @@ impl Overlay {
             let Some(shown) = &mut state.shown else {
                 return false;
             };
-            // Only if another source with another size was chosen.
+            // It moved, or another source with another size was chosen.
             shown.refresh(under);
-            let size = shown.drawn.dimensions();
-            (shown.drawn.clone(), shown.placement.corner(size, under))
+            let size = shown.placement.pixels(shown.art.shape(), under.1);
+            let (left, top) = shown.placement.corner(size, under);
+            let above = i64::from(shown.drawn.height()) - i64::from(size.1);
+            (shown.drawn.clone(), (left, top - above))
         };
         blend(picture, &drawn, corner)
     }

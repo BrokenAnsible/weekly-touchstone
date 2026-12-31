@@ -29,6 +29,7 @@ use crate::feed::Feed;
 use crate::news::News;
 use crate::selector::Selector;
 use crate::sound::Sound;
+use crate::voice::YOURS;
 
 /// How often to check that a recording is still healthy.
 const CHECK_EVERY: Duration = Duration::from_millis(500);
@@ -51,6 +52,10 @@ pub enum Command {
     OverlayHidden(Instant),
     /// The source with this name got another volume at this moment.
     Volume(String, u8, Instant),
+    /// This character went into the dressing room or onto the screen.
+    Character(String),
+    /// This character got this mood at this moment.
+    Mood(String, String, Instant),
     /// Whatever changed about a clip.
     Edit {
         recording: String,
@@ -100,6 +105,13 @@ impl Tape {
             && rolling.sound_rate == Some(rate)
         {
             rolling.recording.push_sound(chunk);
+        }
+    }
+
+    /// Adds your voice if recording, in 48 kHz stereo.
+    pub fn push_voice(&self, chunk: AudioChunk) {
+        if let Some(rolling) = &*self.0.lock().unwrap() {
+            rolling.recording.push_voice(chunk);
         }
     }
 
@@ -176,11 +188,11 @@ impl Recorder {
         let (progress, sessions) = (self.progress.clone(), self.sessions.clone());
         let tags = self.tags.clone();
         thread::spawn(move || {
-            let mut worker =
-                match Worker::new(config, selector, feed, sound, news.clone(), progress, tags) {
-                    Ok(worker) => worker,
-                    Err(error) => return news.say(format!("Recording is off: {error}")),
-                };
+            let worker = Worker::new(config, selector, feed, sound, news.clone(), progress, tags);
+            let mut worker = match worker {
+                Ok(worker) => worker,
+                Err(error) => return news.say(format!("Recording is off: {error}")),
+            };
             worker.publish(&sessions);
             loop {
                 let outcome = match commands.recv_timeout(CHECK_EVERY) {
@@ -297,6 +309,15 @@ impl Worker {
                 self.note(&format!("overlay.{what}"), overlay_details(&showing), at)
             }
             Command::OverlayHidden(at) => self.note("overlay.hidden", json!({}), at),
+            Command::Character(name) => {
+                let details = json!({ "character": name });
+                self.activity
+                    .note(&self.log, "character.chosen", &details)?;
+                Ok(())
+            }
+            Command::Mood(character, mood, at) => {
+                self.note("mood.chosen", mood_details(&character, &mood), at)
+            }
             Command::Volume(source, volume, at) => {
                 self.note("source.volume", volume_details(&source, volume), at)
             }
@@ -347,7 +368,7 @@ impl Worker {
             Some(place) if place == self.selector.current() => {}
             Some(place) => {
                 let source = &self.selector.all()[place];
-                if source.video_device().is_err() {
+                if !source.is_dressing_room() && source.video_device().is_err() {
                     self.news.say(format!("{} is not connected", source.name));
                     return Ok(());
                 }
@@ -480,6 +501,16 @@ impl Worker {
             let mut details = overlay_details(&showing);
             details["at_ms"] = 0.into();
             session.note(&self.log, "overlay.shown", details)?;
+            if let Some(actor) = self.feed.cast.actor().filter(|_| showing.is_moving) {
+                let mood = actor.moods().nth(actor.mood()).unwrap_or_default();
+                let mut details = mood_details(actor.name(), mood);
+                details["at_ms"] = 0.into();
+                session.note(&self.log, "mood.chosen", details)?;
+                let volume = self.sound.volumes.of(YOURS);
+                let mut details = volume_details(YOURS, volume);
+                details["at_ms"] = 0.into();
+                session.note(&self.log, "source.volume", details)?;
+            }
         }
         if let Some(source) = self.selector.source()
             && let Some(session) = &mut self.session
@@ -645,6 +676,10 @@ fn overlay_places(log: &EventLog) -> Result<HashMap<String, Placement>, Box<dyn 
         Some((name, place))
     });
     Ok(places.collect())
+}
+
+fn mood_details(character: &str, mood: &str) -> Value {
+    json!({ "character": character, "mood": mood })
 }
 
 fn volume_details(source: &str, volume: u8) -> Value {

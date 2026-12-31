@@ -1,5 +1,6 @@
 //! The Weekly Touchstone window: a live preview with keys to capture it.
 
+mod cast;
 mod clip_sound;
 mod clips;
 mod feed;
@@ -14,8 +15,9 @@ mod sound;
 mod tag_box;
 mod viewer;
 mod viewer_screen;
+mod voice;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
@@ -29,13 +31,15 @@ use rune::{AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, 
 use selector::Selector;
 use sound::Sound;
 use tag_box::{TagBox, Target};
-use touchstone_capture::sources;
+use touchstone_capture::{Source, sources};
+use touchstone_character::{Actor, characters};
 use touchstone_core::{Config, Keys};
 use touchstone_cover::{Cover, Part, Showing};
 use touchstone_library::Kind;
 use touchstone_music::{Deck, Playing, title};
 use touchstone_overlay::{Showing as OverlayShowing, pictures};
 use viewer_screen::ViewerScreen;
+use voice::{Voice, YOURS};
 
 const MESSAGE_SECONDS: f64 = 5.0;
 const METER_STEPS: f32 = 40.0;
@@ -47,6 +51,7 @@ struct Studio {
     selector: Selector,
     feed: Feed,
     sound: Sound,
+    voice: Voice,
     /// Plays the live background music.
     deck: Deck,
     recorder: Recorder,
@@ -70,6 +75,8 @@ struct Studio {
     source: usize,
     progress: Option<String>,
     meter: Meter,
+    voice_meter: Option<Meter>,
+    moods: Option<String>,
     tags: Vec<String>,
     music: Playing,
     blur: Showing,
@@ -99,6 +106,8 @@ struct Bindings {
     louder: Chord,
     game_softer: Chord,
     game_louder: Chord,
+    voice_softer: Chord,
+    voice_louder: Chord,
     overlay: Chord,
     overlay_place: Chord,
     blur: [(Chord, Part); 5],
@@ -123,6 +132,8 @@ impl Bindings {
             louder: chord("louder", &keys.louder)?,
             game_softer: chord("game_softer", &keys.game_softer)?,
             game_louder: chord("game_louder", &keys.game_louder)?,
+            voice_softer: chord("voice_softer", &keys.voice_softer)?,
+            voice_louder: chord("voice_louder", &keys.voice_louder)?,
             overlay: chord("overlay", &keys.overlay)?,
             overlay_place: chord("overlay_place", &keys.overlay_place)?,
             blur: [
@@ -172,12 +183,15 @@ impl Studio {
         );
         Ok(Self {
             keys: Bindings::new(&config.keys)?,
-            selector: Selector::new(sources(&config).map_err(|error| error.to_string())?),
+            selector: Selector::new(with_dressing_room(
+                sources(&config).map_err(|error| error.to_string())?,
+            )),
             config,
             feed,
             music: deck.playing(),
             deck,
             sound: Sound::default(),
+            voice: Voice::default(),
             recorder,
             commands: Some(commands),
             news: News::new(sender),
@@ -191,11 +205,119 @@ impl Studio {
             source: 0,
             progress: None,
             meter: Meter::default(),
+            voice_meter: None,
+            moods: None,
             tags: Vec::new(),
             blur: Showing::default(),
             overlay: None,
             message: None,
         })
+    }
+}
+
+/// Adds the dressing room after the last source, if there is a number left.
+fn with_dressing_room(mut sources: Vec<Source>) -> Vec<Source> {
+    let last = sources.iter().map(|source| source.number).max();
+    if let Some(last) = last.filter(|last| *last < 9) {
+        sources.push(Source::dressing_room(last + 1));
+    }
+    sources
+}
+
+impl Studio {
+    fn in_dressing_room(&self) -> bool {
+        let source = self.selector.source();
+        source.is_some_and(|source| source.is_dressing_room())
+    }
+
+    /// The character, if it can be seen now.
+    fn on_stage(&self) -> Option<Actor> {
+        let on_screen = || self.feed.overlay.showing().is_some_and(|on| on.is_moving);
+        self.feed
+            .cast
+            .actor()
+            .filter(|_| self.in_dressing_room() || on_screen())
+    }
+
+    fn all_characters(&self) -> Vec<PathBuf> {
+        let folder = self.config.folders.characters();
+        let found = folder.map(|folder| characters(&folder));
+        found.and_then(Result::ok).unwrap_or_default()
+    }
+
+    /// Someone should be there when you walk in.
+    fn enter_dressing_room(&mut self) {
+        if self.feed.cast.is_calling() {
+            return;
+        }
+        match self.feed.cast.actor() {
+            Some(actor) => self.feed.dress(actor.name(), actor.moving()),
+            None => match self.all_characters().first() {
+                Some(first) => self.feed.cast.call(first, &self.news),
+                None => self.say_no_characters(),
+            },
+        }
+    }
+
+    fn say_no_characters(&self) {
+        let folder = self.config.folders.characters().unwrap_or_default();
+        self.news.say(format!(
+            "No characters yet. Each one is a folder of clips in {}",
+            folder.display()
+        ));
+    }
+
+    fn change_character(&mut self) {
+        let mut all = self.all_characters();
+        match all.len() {
+            0 => self.say_no_characters(),
+            // Reads it again, in case its clips have changed.
+            1 => self.feed.cast.call(&all.remove(0), &self.news),
+            _ => self.picture_box = Some(PictureBox::open(all)),
+        }
+    }
+
+    /// Puts a character that is ready where it was wanted.
+    fn welcome(&mut self, actor: &Actor) {
+        self.recorder
+            .send(Command::Character(actor.name().to_string()));
+        let on_screen = self.feed.overlay.showing().is_some_and(|on| on.is_moving);
+        if self.in_dressing_room() {
+            self.feed.dress(actor.name(), actor.moving());
+            if on_screen {
+                self.feed.overlay.show_moving(actor.name(), actor.moving());
+            }
+        } else {
+            let placed = self.feed.overlay.show_moving(actor.name(), actor.moving());
+            self.overlay_is_on(placed);
+        }
+    }
+
+    fn set_mood(&mut self, number: usize) {
+        let Some(actor) = self.on_stage() else {
+            let sources = self.selector.all();
+            let source = sources.iter().find(|s| usize::from(s.number) == number);
+            self.news.say(match source {
+                Some(source) => format!("Ctrl+{number} switches to {}", source.name),
+                None => "Numbers change your character's mood, once one is on".into(),
+            });
+            return;
+        };
+        if !actor.set_mood(number - 1) {
+            let count = actor.moods().count();
+            self.news.say(format!("{} has {count} moods", actor.name()));
+            return;
+        }
+        let mood = actor.moods().nth(number - 1).unwrap_or_default();
+        let mood = Command::Mood(actor.name().into(), mood.into(), Instant::now());
+        self.recorder.send(mood);
+    }
+
+    fn step_voice_volume(&mut self, louder: bool) {
+        if let Some(volume) = self.sound.volumes.step(YOURS, louder) {
+            let changed = Command::Volume(YOURS.into(), volume, Instant::now());
+            self.recorder.send(changed);
+        }
     }
 }
 
@@ -284,36 +406,52 @@ impl Studio {
             self.news.say("Could not find your Pictures folder");
             return;
         };
-        match pictures(&folder) {
-            Err(error) => self.news.say(format!("{}: {error}", folder.display())),
-            Ok(mut found) if found.len() < 2 => match found.pop() {
-                Some(picture) => self.show_overlay(&picture),
-                None => self.news.say(format!(
-                    "No overlays yet. Put PNG or SVG pictures in {}",
-                    folder.display()
-                )),
-            },
-            Ok(found) => self.picture_box = Some(PictureBox::open(found)),
+        let found = match pictures(&folder) {
+            Ok(found) => found,
+            Err(error) => {
+                self.news.say(format!("{}: {error}", folder.display()));
+                return;
+            }
+        };
+        let mut all = self.all_characters();
+        all.extend(found);
+        match all.len() {
+            0 => self.news.say(format!(
+                "No overlays yet. Put PNG or SVG pictures in {}",
+                folder.display()
+            )),
+            1 => self.show_overlay(&all[0]),
+            _ => self.picture_box = Some(PictureBox::open(all)),
         }
     }
 
     /// The first time, it still needs to be put in its place.
     fn show_overlay(&mut self, picture: &Path) {
+        if picture.is_dir() {
+            let name = touchstone_overlay::name(picture);
+            match self.feed.cast.actor().filter(|actor| actor.name() == name) {
+                Some(actor) => self.welcome(&actor),
+                None => self.feed.cast.call(picture, &self.news),
+            }
+            return;
+        }
         let overlay = &self.feed.overlay;
         match overlay.show(picture) {
             Err(error) => {
                 let name = touchstone_overlay::name(picture);
                 self.news.say(format!("Cannot use {name}: {error}"));
             }
-            Ok(placed_before) => {
-                if let Some(showing) = overlay.showing() {
-                    let shown = Command::Overlay("shown", showing, Instant::now());
-                    self.recorder.send(shown);
-                }
-                if !placed_before {
-                    self.placing = Some(Placing::start(None));
-                }
-            }
+            Ok(placed_before) => self.overlay_is_on(placed_before),
+        }
+    }
+
+    fn overlay_is_on(&mut self, placed_before: bool) {
+        if let Some(showing) = self.feed.overlay.showing() {
+            let shown = Command::Overlay("shown", showing, Instant::now());
+            self.recorder.send(shown);
+        }
+        if !placed_before {
+            self.placing = Some(Placing::start(None));
         }
     }
 
@@ -349,6 +487,9 @@ impl Studio {
         let Some(source) = self.selector.source() else {
             return;
         };
+        if source.is_dressing_room() {
+            return self.step_voice_volume(louder);
+        }
         if let Some(volume) = self.sound.volumes.step(&source.name, louder) {
             let changed = Command::Volume(source.name, volume, Instant::now());
             self.recorder.send(changed);
@@ -363,7 +504,19 @@ fn setup(studio: &mut Studio, waker: Waker) {
     studio.feed.start(selector.clone(), waker);
     if let Some(commands) = studio.commands.take() {
         let (feed, sound) = (studio.feed.clone(), studio.sound.clone());
-        sound.start(selector.clone(), feed.tape.clone(), studio.news.clone());
+        sound.start(
+            selector.clone(),
+            feed.tape.clone(),
+            feed.cast.clone(),
+            studio.news.clone(),
+        );
+        studio.voice.start(
+            &config.voice.device,
+            selector.clone(),
+            feed.clone(),
+            sound.volumes.clone(),
+            studio.news.clone(),
+        );
         let news = studio.news.clone();
         studio
             .recorder
@@ -382,6 +535,27 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     }
     if studio.source != studio.selector.current() {
         studio.source = studio.selector.current();
+        if studio.in_dressing_room() {
+            studio.placing = None;
+            studio.enter_dressing_room();
+        }
+        changed = true;
+    }
+    if let Some(actor) = studio.feed.cast.take_arrival() {
+        studio.welcome(&actor);
+        changed = true;
+    }
+    let voice_meter = studio.voice.heard().map(|heard| Meter {
+        label: describe_voice(studio, &heard.name),
+        step: (heard.level * METER_STEPS).round() as u32,
+    });
+    if voice_meter != studio.voice_meter {
+        studio.voice_meter = voice_meter;
+        changed = true;
+    }
+    let moods = studio.on_stage().map(|actor| describe_moods(&actor));
+    if moods != studio.moods {
+        studio.moods = moods;
         changed = true;
     }
     let progress = studio.recorder.progress();
@@ -457,7 +631,10 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
             Picked::Cancelled => studio.picture_box = None,
             Picked::Picture(picture) => {
                 studio.picture_box = None;
-                studio.show_overlay(&picture);
+                match studio.in_dressing_room() {
+                    true => studio.feed.cast.call(&picture, &studio.news),
+                    false => studio.show_overlay(&picture),
+                }
             }
         }
         return true;
@@ -498,6 +675,16 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let is = |chord: &Chord| chord.matches(event);
+    let number = |before: &str| {
+        (1..=9).find(|n: &u8| Chord::parse(&format!("{before}{n}")).is_ok_and(|c| is(&c)))
+    };
+    // Also while an overlay is moved, since that may be the character.
+    if let Some(number) = number("") {
+        if !tx.key_repeat() {
+            studio.set_mood(number.into());
+        }
+        return true;
+    }
     // Capturing goes on while an overlay is moved. The rest can wait.
     let keys = &studio.keys;
     let capturing = [&keys.record, &keys.clip, &keys.screenshot];
@@ -505,10 +692,29 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     if studio.placing.is_some() && !capturing.into_iter().chain(blurring).any(is) {
         return true;
     }
-    let number = (1..=9).find(|n: &u8| Chord::parse(&n.to_string()).is_ok_and(|c| is(&c)));
-    if let Some(number) = number {
+    if let Some(number) = number("ctrl+") {
         studio.recorder.send(Command::Choose(number));
         return true;
+    }
+    if studio.in_dressing_room() {
+        let keys = &studio.keys;
+        let no_picture = [&keys.record, &keys.clip, &keys.screenshot];
+        if no_picture.into_iter().any(is) {
+            let news = "Recording is off in the dressing room. Ctrl and a number takes you out";
+            studio.news.say(news);
+            return true;
+        }
+        if is(&studio.keys.overlay) {
+            if !tx.key_repeat() {
+                studio.change_character();
+            }
+            return true;
+        }
+        let mut blurs = studio.keys.blur.iter().map(|(chord, _)| chord);
+        // Nobody would see that these did something.
+        if is(&studio.keys.overlay_place) || blurs.any(|chord| chord.matches_tx(event, tx)) {
+            return true;
+        }
     }
     // Follows the keyboard's own layout, since the numbers are not always in the same place.
     let mut blurs = studio.keys.blur.iter();
@@ -565,6 +771,10 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         |studio| studio.step_source_volume(false)
     } else if is(&studio.keys.game_louder) {
         |studio| studio.step_source_volume(true)
+    } else if is(&studio.keys.voice_softer) {
+        |studio| studio.step_voice_volume(false)
+    } else if is(&studio.keys.voice_louder) {
+        |studio| studio.step_voice_volume(true)
     } else if is(&studio.keys.overlay) {
         Studio::toggle_overlay
     } else if is(&studio.keys.overlay_place) {
@@ -611,8 +821,10 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
         Some(progress) => line(progress.clone(), Color::srgb_u8(255, 90, 82)),
         None => line(describe(&studio.status), theme.text),
     };
+    let dressing = studio.in_dressing_room();
     let hint = match message {
         Some(message) => message.into(),
+        None if dressing => describe_room_keys(&studio.config.keys),
         None => describe_keys(&studio.config.keys, capturing),
     };
     col()
@@ -635,24 +847,35 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                 .gap(4.0)
                 .child(source_bar(studio))
                 .child(status)
-                .child(meter(&studio.meter, theme.text_secondary))
+                .children((!dressing).then(|| meter("meter", &studio.meter, theme.text_secondary)))
+                .children(
+                    studio
+                        .voice_meter
+                        .as_ref()
+                        .map(|voice| meter("voice", voice, theme.text_secondary)),
+                )
+                .children(studio.moods.clone().map(|moods| line(moods, theme.text)))
                 .child(line(tag_box::describe(&studio.tags), theme.text))
                 .child(line(
                     describe_music(&studio.music, &studio.config.keys),
                     theme.text_secondary,
                 ))
-                .child(line(
-                    placing::describe(studio.overlay.as_ref(), &studio.config.keys),
-                    theme.text_secondary,
-                ))
-                .child(line(
-                    describe_blur(&studio.blur, &studio.config.keys),
-                    if studio.blur.parts.is_empty() {
-                        theme.text_secondary
-                    } else {
-                        Color::srgb_u8(255, 205, 60)
-                    },
-                ))
+                .children((!dressing).then(|| {
+                    line(
+                        placing::describe(studio.overlay.as_ref(), &studio.config.keys),
+                        theme.text_secondary,
+                    )
+                }))
+                .children((!dressing).then(|| {
+                    line(
+                        describe_blur(&studio.blur, &studio.config.keys),
+                        if studio.blur.parts.is_empty() {
+                            theme.text_secondary
+                        } else {
+                            Color::srgb_u8(255, 205, 60)
+                        },
+                    )
+                }))
                 .child(if let Some(tag_box) = &studio.tag_box {
                     tag_box.view()
                 } else if let Some(music_box) = &studio.music_box {
@@ -679,7 +902,10 @@ fn source_bar(studio: &Studio) -> El {
             .px(8.0)
             .py(3.0)
             .radius(5.0)
-            .child(line(format!("{}  {}", source.number, source.name), color));
+            .child(line(
+                format!("Ctrl+{}  {}", source.number, source.name),
+                color,
+            ));
         if on {
             item = item.fill(theme.control_off);
         }
@@ -688,10 +914,10 @@ fn source_bar(studio: &Studio) -> El {
     bar
 }
 
-fn meter(meter: &Meter, color: Color) -> El {
+fn meter(key: &str, meter: &Meter, color: Color) -> El {
     let filled = meter.step as f32 / METER_STEPS * METER_WIDTH;
     let bar = el()
-        .key("meter")
+        .key(key.to_string())
         .size(METER_WIDTH, 6.0)
         .radius(3.0)
         .fill(color.alpha(0.25))
@@ -715,6 +941,7 @@ pub fn line(content: String, color: Color) -> El {
 fn describe(status: &Status) -> String {
     match status {
         Status::Starting => "Starting camera...".into(),
+        Status::DressingRoom => "Only your character is shown here. Recording is off".into(),
         Status::Live {
             device,
             width,
@@ -748,6 +975,46 @@ fn describe_keys(keys: &Keys, capturing: Option<Kind>) -> String {
         .map(|(key, what)| format!("{}: {what}", key.to_uppercase()))
         .collect();
     hints.join("   ")
+}
+
+fn describe_room_keys(keys: &Keys) -> String {
+    let key = |key: &str| key.to_uppercase();
+    format!(
+        "{}: change character   {}: music   {}: view clips",
+        key(&keys.overlay),
+        key(&keys.music),
+        key(&keys.viewer)
+    )
+}
+
+/// Such as `Elf: smile      1 idle   2 smile`.
+fn describe_moods(actor: &Actor) -> String {
+    let names: Vec<_> = actor.moods().collect();
+    let now = names.get(actor.mood()).copied().unwrap_or_default();
+    let numbered = names
+        .iter()
+        .zip(1..=9)
+        .map(|(mood, n)| format!("{n} {mood}"));
+    let talking = if actor.is_talking() { ", talking" } else { "" };
+    let numbered = numbered.collect::<Vec<_>>().join("   ");
+    format!("{}: {now}{talking}      {numbered}", actor.name())
+}
+
+fn describe_volume(volume: u8) -> String {
+    match volume {
+        0 => "muted".into(),
+        volume => format!("{volume}%"),
+    }
+}
+
+fn describe_voice(studio: &Studio, name: &str) -> String {
+    let keys = &studio.config.keys;
+    format!(
+        "Your voice: {name}   {}      {} {}: volume",
+        describe_volume(studio.sound.volumes.of(YOURS)),
+        keys.voice_softer.to_uppercase(),
+        keys.voice_louder.to_uppercase()
+    )
 }
 
 /// Such as `Music: theme   25%   repeat`, with the keys that change it.
@@ -801,10 +1068,7 @@ fn describe_sound(studio: &Studio) -> String {
         true => " (listening)",
         false => "",
     };
-    let volume = match sound.volumes.of(&source.name) {
-        0 => "muted".into(),
-        volume => format!("{volume}%"),
-    };
+    let volume = describe_volume(sound.volumes.of(&source.name));
     let (softer, louder) = (
         keys.game_softer.to_uppercase(),
         keys.game_louder.to_uppercase(),
