@@ -2581,6 +2581,7 @@ name = "touchstone-studio"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "libc",
  "rune",
  "serde_json",
  "touchstone-capture",

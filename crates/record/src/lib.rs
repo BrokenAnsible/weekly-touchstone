@@ -3,7 +3,7 @@
 mod timeline;
 mod video;
 
-pub use video::Recording;
+pub use video::{Behind, Recording};
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};

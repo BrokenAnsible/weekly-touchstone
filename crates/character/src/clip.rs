@@ -1,7 +1,9 @@
 //! One clip, held in memory. The colors are kept as JPEG and the see-through part packed
-//! without loss, or a dozen clips would take gigabytes.
+//! without loss, or a dozen clips would take gigabytes. All of a clip is in two large
+//! pieces, because the memory of many small ones is not given back to the system.
 
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -22,16 +24,20 @@ const FAINT: u8 = 8;
 pub type Edges = [u32; 4];
 
 pub struct Clip {
-    pictures: Vec<Packed>,
+    pictures: Vec<Place>,
+    colors: Vec<u8>,
+    /// How solid each pixel is, as a value and how often it repeats.
+    solid: Vec<(u8, u8)>,
+    size: (u32, u32),
     fps: f64,
     /// Around everything that can be seen at any time.
     pub edges: Edges,
 }
 
-struct Packed {
-    colors: Frame,
-    /// How solid each pixel is, as a value and how often it repeats.
-    solid: Vec<(u8, u8)>,
+/// Where one picture is in the two pieces.
+struct Place {
+    colors: Range<usize>,
+    solid: Range<usize>,
 }
 
 /// What FFprobe says about a clip.
@@ -108,26 +114,27 @@ impl Clip {
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
         let mut child = command.spawn()?;
         let mut from = child.stdout.take().expect("it was asked for");
-        let mut pictures = Vec::new();
-        let mut edges = [width, height, 0, 0];
-        loop {
-            let mut data = vec![0; (width * height * 4) as usize];
-            if from.read_exact(&mut data).is_err() {
-                break;
-            }
-            let picture = RgbaImage::from_raw(width, height, data).expect("it has this size");
-            pictures.push(Packed::pack(picture, &mut edges)?);
+        let mut clip = Self {
+            pictures: Vec::new(),
+            colors: Vec::new(),
+            solid: Vec::new(),
+            size: (width, height),
+            fps,
+            edges: [width, height, 0, 0],
+        };
+        let mut picture = RgbaImage::new(width, height);
+        while from.read_exact(&mut picture).is_ok() {
+            clip.pack(&mut picture)?;
         }
         let _ = child.kill();
         child.wait()?;
-        if pictures.is_empty() {
+        if clip.pictures.is_empty() {
             return Err(io::Error::other("FFmpeg could not read it"));
         }
-        Ok(Self {
-            pictures,
-            fps,
-            edges,
-        })
+        // They were made larger than needed while they grew.
+        clip.colors.shrink_to_fit();
+        clip.solid.shrink_to_fit();
+        Ok(clip)
     }
 
     /// Which picture belongs `after` this long, going round and round.
@@ -137,15 +144,14 @@ impl Clip {
 
     /// The part inside `edges`, with colors multiplied by how solid they are.
     pub fn picture(&self, place: usize, edges: Edges) -> RgbaImage {
-        self.pictures[place].unpack(edges)
+        self.unpack(&self.pictures[place], edges)
     }
-}
 
-impl Packed {
-    fn pack(mut picture: RgbaImage, edges: &mut Edges) -> io::Result<Self> {
-        let (width, height) = picture.dimensions();
-        let [left, top, right, bottom] = edges;
-        let mut solid: Vec<(u8, u8)> = Vec::new();
+    /// Adds a picture to the end.
+    fn pack(&mut self, picture: &mut RgbaImage) -> io::Result<()> {
+        let width = picture.width();
+        let [left, top, right, bottom] = &mut self.edges;
+        let begin = self.solid.len();
         for (n, pixel) in picture.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let alpha = pixel[3];
             if alpha > FAINT {
@@ -156,26 +162,36 @@ impl Packed {
             for color in &mut pixel[..3] {
                 *color = ((u32::from(*color) * u32::from(alpha) + 127) / 255) as u8;
             }
-            match solid.last_mut() {
+            match self.solid[begin..].last_mut() {
                 Some((value, times)) if *value == alpha && *times < u8::MAX => *times += 1,
-                _ => solid.push((alpha, 1)),
+                _ => self.solid.push((alpha, 1)),
             }
         }
-        let empty = Frame {
-            width,
-            height,
+        let colors = self.frame(Vec::new()).redrawn(picture);
+        let from = self.colors.len();
+        self.colors.extend(colors.map_err(io::Error::other)?.data);
+        self.pictures.push(Place {
+            colors: from..self.colors.len(),
+            solid: begin..self.solid.len(),
+        });
+        Ok(())
+    }
+
+    fn frame(&self, data: Vec<u8>) -> Frame {
+        Frame {
+            width: self.size.0,
+            height: self.size.1,
             stride: 0,
             code: "MJPG".into(),
             hd_colors: false,
-            data: Vec::new(),
-        };
-        let colors = empty.redrawn(&picture).map_err(io::Error::other)?;
-        Ok(Self { colors, solid })
+            data,
+        }
     }
 
-    fn unpack(&self, [left, top, right, bottom]: Edges) -> RgbaImage {
-        let mut picture = self.colors.to_rgba().unwrap_or_default();
-        let repeated = self.solid.iter();
+    fn unpack(&self, place: &Place, [left, top, right, bottom]: Edges) -> RgbaImage {
+        let colors = self.frame(self.colors[place.colors.clone()].to_vec());
+        let mut picture = colors.to_rgba().unwrap_or_default();
+        let repeated = self.solid[place.solid.clone()].iter();
         let solid =
             repeated.flat_map(|(value, times)| std::iter::repeat_n(*value, (*times).into()));
         for (pixel, alpha) in picture.as_chunks_mut::<4>().0.iter_mut().zip(solid) {

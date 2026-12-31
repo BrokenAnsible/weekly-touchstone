@@ -52,3 +52,14 @@ opt-level = 3
 # Debug info for Rune's many crates only slows the build down.
 [profile.dev.package."*"]
 debug = false
+
+# Without the names of functions, which nobody reads here, the program is a fifth smaller.
+[profile.release]
+strip = "symbols"
+
+# For a version to give to others: `cargo build --profile dist`. Much smaller, but slow to
+# build, so it is not for every day.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

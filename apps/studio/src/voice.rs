@@ -78,6 +78,7 @@ impl Voice {
                 let result = voice.listen(&choice, needed, &feed, &volumes);
                 *voice.0.lock().unwrap() = None;
                 feed.cast.say(0.0);
+                feed.tape.pause_voice();
                 let Err(error) = result else { continue };
                 let error = error.to_string();
                 if error != last_error {

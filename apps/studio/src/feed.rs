@@ -125,6 +125,11 @@ impl Feed {
     }
 
     /// Shows only the character. No camera is on, and nothing here can be captured.
+    /// Empties the dressing room.
+    pub fn undress(&self) {
+        self.room.hide();
+    }
+
     fn run_room(&self, place: usize, selector: &Selector, waker: &Waker) {
         self.set_status(Status::DressingRoom);
         waker();

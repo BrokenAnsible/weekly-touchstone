@@ -1,12 +1,16 @@
 //! Who is on stage: the character that is dressed up, wherever it is shown.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use touchstone_character::Actor;
 
 use crate::news::News;
+
+/// Someone who was off stage for this long goes home. A character takes a lot of memory.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 /// Clones share it.
 #[derive(Clone, Default)]
@@ -19,6 +23,9 @@ struct State {
     loading: Option<String>,
     /// Ready, but nobody has shown it anywhere yet.
     arrived: Option<Actor>,
+    /// The folder of the last one, even after it went home.
+    folder: Option<PathBuf>,
+    off_since: Option<Instant>,
 }
 
 impl Cast {
@@ -43,11 +50,34 @@ impl Cast {
                 Ok(actor) => {
                     state.actor = Some(actor.clone());
                     state.arrived = Some(actor);
+                    state.folder = Some(folder);
+                    state.off_since = None;
                     news.say(format!("{name} is ready"));
                 }
                 Err(error) => news.say(format!("Cannot use {name}: {error}")),
             }
         });
+    }
+
+    /// The folder of whoever was here last.
+    pub fn last(&self) -> Option<PathBuf> {
+        self.0.lock().unwrap().folder.clone()
+    }
+
+    /// Has to hear regularly whether the character can be seen. Returns whether it just
+    /// went home.
+    pub fn wait(&self, on_stage: bool) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let is_busy = on_stage || state.arrived.is_some() || state.actor.is_none();
+        if is_busy {
+            state.off_since = None;
+            return false;
+        }
+        let gone = state.off_since.get_or_insert_with(Instant::now).elapsed() > PATIENCE;
+        if gone {
+            state.actor = None;
+        }
+        gone
     }
 
     pub fn is_calling(&self) -> bool {

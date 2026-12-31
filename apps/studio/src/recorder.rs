@@ -22,7 +22,7 @@ use touchstone_log::EventLog;
 use touchstone_media::{Encoder, video_duration_ms};
 use touchstone_music::{Happened, Heard};
 use touchstone_overlay::{Placement, Showing as OverlayShowing};
-use touchstone_record::Recording;
+use touchstone_record::{Behind, Recording};
 
 use crate::clips;
 use crate::feed::Feed;
@@ -113,6 +113,14 @@ impl Tape {
         }
     }
 
+    /// How well the recorder keeps up. All zero if there is no recording.
+    pub fn behind(&self) -> Behind {
+        let rolling = self.0.lock().unwrap();
+        rolling
+            .as_ref()
+            .map_or_else(Behind::default, |r| r.recording.behind())
+    }
+
     /// Adds sound if recording. A different input plugged in partway may run at another
     /// rate, which this recording cannot use.
     pub fn push_sound(&self, chunk: AudioChunk, rate: u32) {
@@ -127,6 +135,13 @@ impl Tape {
     pub fn push_voice(&self, chunk: AudioChunk) {
         if let Some(rolling) = &*self.0.lock().unwrap() {
             rolling.recording.push_voice(chunk);
+        }
+    }
+
+    /// Your microphone was turned off.
+    pub fn pause_voice(&self) {
+        if let Some(rolling) = &*self.0.lock().unwrap() {
+            rolling.recording.pause_voice();
         }
     }
 
@@ -697,6 +712,11 @@ impl Worker {
         };
         self.set_progress(None);
         let elapsed = at.saturating_duration_since(rolling.recording.started());
+        let lost = rolling.recording.behind().lost;
+        if lost > 0 {
+            // Finishing the file can take a while, and this should be known even if it fails.
+            session.note(&self.log, "recording.fell_behind", json!({ "lost": lost }))?;
+        }
         let finished = rolling.recording.stop(at);
         match &finished {
             Ok(()) => session.stop(&self.log, elapsed.as_millis() as i64)?,
@@ -709,6 +729,7 @@ impl Worker {
             return Ok(());
         }
         self.news.say(match clips {
+            _ if lost > 0 => format!("Recording saved, but {lost} pictures are missing"),
             0 => format!("Saved {}", session.video.display()),
             1 => "Recording saved, exporting 1 clip".into(),
             n => format!("Recording saved, exporting {n} clips"),

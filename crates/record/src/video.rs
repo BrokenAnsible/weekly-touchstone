@@ -5,8 +5,8 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -44,10 +44,20 @@ enum Message {
 pub struct Recording {
     started: Instant,
     frames: SyncSender<Message>,
+    waiting: Arc<AtomicUsize>,
+    lost: AtomicUsize,
     video: JoinHandle<io::Result<()>>,
     sound: Sound,
     music: Sound,
     voice: Sound,
+}
+
+/// How well the encoder keeps up, in pictures.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Behind {
+    pub waiting: usize,
+    /// Left out, because too many were waiting already.
+    pub lost: usize,
 }
 
 /// One stream of sound on its way to FFmpeg.
@@ -58,6 +68,8 @@ struct Sound {
 
 enum SoundMessage {
     Chunk(AudioChunk),
+    /// Nothing more is coming for now.
+    Pause,
     Stop(Instant),
 }
 
@@ -145,8 +157,15 @@ impl Recording {
         };
         let voice = open(Timeline::new(RATE, 2), voice);
         let (frames, receiver) = mpsc::sync_channel(QUEUE_FRAMES);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let taken = waiting.clone();
         let video = thread::spawn(move || {
-            let written = write_frames(stdin, &receiver, fps);
+            let messages = receiver.iter().inspect(|message| {
+                if matches!(message, Message::Frame(..)) {
+                    taken.fetch_sub(1, Ordering::Relaxed);
+                }
+            });
+            let written = write_frames(stdin, messages, fps);
             let finished = running.wait();
             ended.store(true, Ordering::Relaxed);
             // FFmpeg's own message says more than "broken pipe".
@@ -155,6 +174,8 @@ impl Recording {
         Ok(Self {
             started,
             frames,
+            waiting,
+            lost: AtomicUsize::new(0),
             video,
             sound,
             music,
@@ -169,9 +190,22 @@ impl Recording {
     /// Adds a frame. Never waits: if the encoder is far behind, the frame is skipped
     /// and the one before it shown longer.
     pub fn push(&self, frame: Arc<Frame>, captured: Instant) {
-        let _ = self
-            .frames
-            .try_send(Message::Frame(frame, self.since_start(captured)));
+        let message = Message::Frame(frame, self.since_start(captured));
+        // Counted before, so that it never seems to be taken before it is there.
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        if let Err(error) = self.frames.try_send(message) {
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+            if matches!(error, TrySendError::Full(_)) {
+                self.lost.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn behind(&self) -> Behind {
+        Behind {
+            waiting: self.waiting.load(Ordering::Relaxed),
+            lost: self.lost.load(Ordering::Relaxed),
+        }
     }
 
     /// Adds sound from the input.
@@ -192,6 +226,12 @@ impl Recording {
     /// Adds a voice, in 48 kHz stereo.
     pub fn push_voice(&self, chunk: AudioChunk) {
         self.voice.push(chunk);
+    }
+
+    /// The voice was turned off, so there is no reason to wait for more of it. The next
+    /// `push_voice` turns it on again.
+    pub fn pause_voice(&self) {
+        let _ = self.voice.chunks.send(SoundMessage::Pause);
     }
 
     /// Whether FFmpeg has given up, for example because the disk is full.
@@ -221,7 +261,7 @@ impl Recording {
     }
 }
 
-/// How long to wait for sound: until the first of it, and from then on.
+/// How long to wait for sound: as long as there is none, and once it is on.
 struct Patience {
     before: f64,
     after: f64,
@@ -309,6 +349,10 @@ fn write_sound(
                 );
                 false
             }
+            Ok(SoundMessage::Pause) => {
+                wait = patience.before;
+                false
+            }
             // FFmpeg holds the video back until it has matching sound. If the input was
             // unplugged, silence keeps things moving. Stay behind, in case it is only late.
             Err(RecvTimeoutError::Timeout) => {
@@ -340,7 +384,11 @@ fn seconds(start: Instant, at: Instant) -> f64 {
 /// Cameras do not keep perfect time, but the video needs evenly spaced frames. So each
 /// slot gets the newest frame captured by then, repeating or skipping as needed. That
 /// keeps clip marks, which are clock times, lined up with the picture.
-fn write_frames(mut out: impl Write, frames: &Receiver<Message>, fps: f64) -> io::Result<()> {
+fn write_frames(
+    mut out: impl Write,
+    frames: impl IntoIterator<Item = Message>,
+    fps: f64,
+) -> io::Result<()> {
     let slot = |at: Duration| (at.as_secs_f64() * fps).round() as u64;
     let mut current: Option<Arc<Frame>> = None;
     let mut written = 0;
@@ -521,6 +569,50 @@ mod tests {
         assert!(near(music[1], 0) && near(music[6], 80), "music {music:?}");
         assert!(near(mix[4], 70), "mix {mix:?}");
         assert!(near(voice[4], 30) && near(voice[6], 0), "voice {voice:?}");
+    }
+
+    /// How many pictures wait a while after someone stopped talking.
+    fn waiting_after_a_voice(pause: bool) -> usize {
+        let name = format!("touchstone-voice-{pause}-{}.mkv", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let picture = Arc::new(Frame {
+            width: 320,
+            height: 180,
+            stride: 640,
+            code: "YUYV".into(),
+            hd_colors: false,
+            data: [16, 128].repeat(320 * 180),
+        });
+        let started = Instant::now();
+        let recording =
+            Recording::start(&path, started, &picture, 60.0, Some(48_000), &Encoder::X264).unwrap();
+        let mut most = 0;
+        for n in 0..300 {
+            let at = started + Duration::from_secs(n) / 60;
+            thread::sleep(at.saturating_duration_since(Instant::now()));
+            let sound = || AudioChunk {
+                captured: at,
+                samples: vec![0.1; 1600].into(),
+            };
+            recording.push(picture.clone(), at);
+            recording.push_sound(sound());
+            match n {
+                0..90 => recording.push_voice(sound()),
+                90 if pause => recording.pause_voice(),
+                240.. => most = most.max(recording.behind().waiting),
+                _ => {}
+            }
+        }
+        recording.stop(Instant::now()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        most
+    }
+
+    #[test]
+    fn nothing_waits_for_a_voice_that_was_turned_off() {
+        let (late, off) = (waiting_after_a_voice(false), waiting_after_a_voice(true));
+        println!("waiting: {late} if it may only be late, {off} if it is off");
+        assert!(off + 15 < late, "{off} and {late}");
     }
 
     #[test]

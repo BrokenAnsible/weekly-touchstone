@@ -24,3 +24,6 @@ touchstone-record = { version = "0.1.0", path = "../../crates/record" }
 [dependencies.rune]
 git = "https://github.com/anomalyco/rune"
 rev = "d04aa428d1ea50281e3973116af439692e8b488f"
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2.192"

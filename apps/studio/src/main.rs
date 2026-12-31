@@ -45,6 +45,7 @@ use touchstone_library::Kind;
 use touchstone_media::audio_tracks;
 use touchstone_music::{Deck, Playing, title};
 use touchstone_overlay::{Showing as OverlayShowing, pictures};
+use touchstone_record::Behind;
 use viewer_screen::ViewerScreen;
 use voice::{Voice, YOURS};
 
@@ -624,10 +625,13 @@ impl Studio {
         }
         match self.feed.cast.actor() {
             Some(actor) => self.feed.dress(actor.name(), actor.moving()),
-            None => match self.all_characters().first() {
-                Some(first) => self.feed.cast.call(first, &self.news),
-                None => self.say_no_characters(),
-            },
+            None => {
+                let last = self.feed.cast.last().filter(|folder| folder.is_dir());
+                match last.or_else(|| self.all_characters().into_iter().next()) {
+                    Some(folder) => self.feed.cast.call(&folder, &self.news),
+                    None => self.say_no_characters(),
+                }
+            }
         }
     }
 
@@ -972,6 +976,10 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
         studio.welcome(&actor);
         changed = true;
     }
+    let on_stage = studio.on_stage().is_some();
+    if studio.feed.cast.wait(on_stage) {
+        studio.feed.undress();
+    }
     let voice_meter = studio.voice.heard().map(|heard| Meter {
         label: describe_voice(studio, &heard.name),
         step: (heard.level * METER_STEPS).round() as u32,
@@ -986,7 +994,10 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
         changed = true;
     }
     let progress = studio.recorder.progress();
-    let progress = progress.map(|p| describe_progress(&p, Instant::now()));
+    let progress = progress.map(|p| {
+        let behind = studio.feed.tape.behind();
+        describe_progress(&p, Instant::now()) + &describe_behind(behind)
+    });
     if progress != studio.progress {
         studio.progress = progress;
         changed = true;
@@ -1658,6 +1669,20 @@ fn describe_sound(studio: &Studio) -> String {
     )
 }
 
+/// Empty as long as the recorder keeps up.
+fn describe_behind(behind: Behind) -> String {
+    let mut line = String::new();
+    // A few always wait. Tens are enough to see where it is going.
+    let waiting = behind.waiting / 10 * 10;
+    if waiting >= 30 {
+        line += &format!("  |  {waiting} pictures waiting");
+    }
+    if behind.lost > 0 {
+        line += &format!("  |  {} pictures lost", behind.lost);
+    }
+    line
+}
+
 fn describe_progress(progress: &Progress, now: Instant) -> String {
     let clock = |since: Instant| {
         let seconds = now.saturating_duration_since(since).as_secs();
@@ -1679,7 +1704,20 @@ fn describe_progress(progress: &Progress, now: Instant) -> String {
     line
 }
 
+/// Pictures take megabytes and come and go all the time. Unless told otherwise, glibc keeps
+/// the memory of many of them after they are gone.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_pictures_back() {
+    const BIG: libc::c_int = 256 * 1024;
+    // SAFETY: this only changes a setting of the allocator, before other threads start.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, BIG);
+    }
+}
+
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    give_pictures_back();
     rune::run(AppSpec {
         setup: Some(setup),
         poll: Some(poll),
@@ -1742,6 +1780,17 @@ mod tests {
         assert_eq!(line, "REC 1:01:05  |  CLIP 3 1:00:05");
         progress.kind = Kind::Single;
         assert_eq!(describe_progress(&progress, after(7)), "CLIP 00:07");
+    }
+
+    #[test]
+    fn falling_behind_is_shown() {
+        let line = |waiting, lost| describe_behind(Behind { waiting, lost });
+        assert_eq!(line(12, 0), "");
+        assert_eq!(line(57, 0), "  |  50 pictures waiting");
+        assert_eq!(
+            line(180, 4),
+            "  |  180 pictures waiting  |  4 pictures lost"
+        );
     }
 
     #[test]

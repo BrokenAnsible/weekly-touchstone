@@ -23,7 +23,7 @@ sudo apt install build-essential clang libclang-dev pkg-config git curl xz-utils
 ## Build and install
 
 ```sh
-git clone https://github.com/YOUR-USERNAME/weekly-touchstone.git
+git clone https://github.com/BrokenAnsible/weekly-touchstone.git
 cd weekly-touchstone
 cargo install --path apps/cli
 cargo install --path apps/studio
@@ -38,6 +38,15 @@ Then carry on with `touchstone setup` in the [README](README.md#quick-start).
 
 To build without installing, use `cargo build --release`. Both programs end up in
 `target/release`. They run on their own, but only on systems about as new as yours.
+
+For a version to give to others, use the `dist` profile. The studio is about a third smaller
+that way, but every build takes minutes, even after a small change:
+
+```sh
+cargo build --profile dist
+```
+
+Those programs end up in `target/dist`.
 
 ## Working on the code
 
