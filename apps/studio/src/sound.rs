@@ -10,10 +10,9 @@ use touchstone_capture::Source;
 use touchstone_character::Ears;
 use touchstone_core::Kind;
 
-use crate::cast::Cast;
+use crate::feed::Feed;
 use crate::level::{Level, Volumes};
 use crate::news::News;
-use crate::recorder::Tape;
 use crate::selector::Selector;
 
 const RETRY_EVERY: Duration = Duration::from_secs(3);
@@ -76,7 +75,7 @@ impl Sound {
 
     /// Keeps the sound of whichever source is on open, coming back to it if it is
     /// unplugged.
-    pub fn start(&self, selector: Selector, tape: Tape, cast: Cast, news: News) {
+    pub fn start(&self, selector: Selector, feed: Feed, news: News) {
         let sound = self.clone();
         thread::spawn(move || {
             let mut last_error = String::new();
@@ -89,7 +88,7 @@ impl Sound {
                         selector.wait_for_change(place, RETRY_EVERY);
                         continue;
                     }
-                    Some(source) => sound.run(&source, place, &selector, &tape, &cast, &news),
+                    Some(source) => sound.run(&source, place, &selector, &feed, &news),
                     None => Err(io::Error::other("there is no source")),
                 };
                 if selector.current() != place {
@@ -116,8 +115,7 @@ impl Sound {
         chosen: &Source,
         place: usize,
         selector: &Selector,
-        tape: &Tape,
-        cast: &Cast,
+        feed: &Feed,
         news: &News,
     ) -> io::Result<()> {
         let source = chosen.open_sound()?;
@@ -166,19 +164,21 @@ impl Sound {
             };
             last_heard = Instant::now();
             if let Some(ears) = &mut ears {
-                cast.say(ears.hear(&chunk.samples, source.rate));
+                let voice = ears.hear(&chunk.samples, source.rate);
+                // Behind the curtain nobody hears it, so nobody should see it either.
+                feed.cast
+                    .say(if feed.curtain.is_down() { 0.0 } else { voice });
             }
-            volume.apply(
-                self.volumes.of(&chosen.name),
-                Arc::make_mut(&mut chunk.samples),
-            );
+            let share = 1.0 - feed.curtain.level();
+            let samples = Arc::make_mut(&mut chunk.samples);
+            volume.apply(self.volumes.of(&chosen.name), share, samples);
             if let Some(monitor) = &monitor {
                 monitor.play(&chunk.samples);
             }
             // Jump up at once and fall slowly, so short sounds can be seen.
             level = loudness(&chunk.samples).max(level - 0.02);
             self.set_level(level);
-            tape.push_sound(chunk, source.rate);
+            feed.tape.push_sound(chunk, source.rate);
         }
     }
 }

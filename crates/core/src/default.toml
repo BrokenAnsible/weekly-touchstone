@@ -3,8 +3,8 @@
 # Every line here is optional. Delete one to go back to the default.
 # Restart the app after making changes.
 
-# Where pictures and sound come from. In the app, press Ctrl and a source's number
-# to switch to it.
+# Where pictures and sound come from. In the app, Ctrl+3 is the first one,
+# Ctrl+4 the next, and so on. Ctrl+1 is the dressing room and Ctrl+2 the Green Room.
 # `touchstone setup` finds your devices and writes these for you. Without any, the app
 # numbers whatever is connected.
 #
@@ -30,6 +30,9 @@ overlays = ""
 # A folder of clips for each character. Empty means a `characters` folder inside
 # Pictures/weekly-touchstone.
 characters = ""
+# Videos for people to watch while they wait. Empty means a `green-room` folder inside
+# Videos/weekly-touchstone.
+green_room = ""
 
 [recording]
 # "auto" picks the best one that works. Or choose "nvenc", "vaapi" or "x264".
@@ -43,6 +46,9 @@ folder = ""
 # folder instead. Empty means a `clips` folder inside the music folder. 0 turns it off.
 short_folder = ""
 short_seconds = 15
+# Everything in this folder plays in the Green Room. Empty means a `green-room` folder
+# inside the music folder.
+green_room_folder = ""
 # When a song ends: "repeat" it, play the next one ("playlist"), or any other ("random").
 mode = "repeat"
 # 10, 25, 50, 75 or 100
@@ -86,6 +92,9 @@ game_louder = "]"
 # Of your voice, while a character is on
 voice_softer = "shift+["
 voice_louder = "shift+]"
+# In the Green Room
+playlist = "e"
+green_room_video = "shift+e"
 overlay = "p"
 overlay_place = "shift+p"
 blur_top = "shift+5"

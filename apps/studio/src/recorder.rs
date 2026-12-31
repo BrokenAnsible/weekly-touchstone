@@ -45,6 +45,14 @@ pub enum Command {
     Tag(Target, Vec<String>),
     /// Something changed in the live music, at this moment.
     Music(Happened, Instant),
+    /// The same for the Green Room.
+    Playlist(Happened, Instant),
+    /// The Green Room plays these songs, in this order, and skips those.
+    PlaylistChanged(Vec<PathBuf>, Vec<PathBuf>),
+    /// This is what the Green Room shows from now on.
+    CurtainVideo(PathBuf),
+    /// The curtain went down or up at this moment.
+    Curtain(bool, Instant),
     /// Something was covered or uncovered at this moment.
     Cover(Showing, Instant),
     /// An overlay was put on (`shown`) or left somewhere (`placed`) at this moment.
@@ -232,6 +240,8 @@ struct Worker {
     tags: Arc<Mutex<Vec<String>>>,
     session: Option<Session>,
     music: Option<LiveMusic>,
+    /// Heard instead of the other music while the curtain is down, and since when.
+    playlist: Option<(LiveMusic, Instant)>,
     activity: Activity,
     clip_exports: Sender<()>,
     /// Held for as long as the app runs, so two windows cannot share the log.
@@ -262,6 +272,20 @@ impl Worker {
         recover(&log, &news)?;
         feed.overlay.remember(overlay_places(&log)?);
         sound.volumes.remember(source_volumes(&log)?);
+        if let Some(changed) = log.of_type("playlist.changed")?.pop() {
+            let paths = |key: &str| -> Vec<PathBuf> {
+                let songs = changed.payload[key].as_array().into_iter().flatten();
+                songs
+                    .filter_map(|song| song.as_str().map(PathBuf::from))
+                    .collect()
+            };
+            feed.playlist.set(paths("songs"), paths("skipped"));
+        }
+        if let Some(chosen) = log.of_type("curtain.chosen")?.pop() {
+            let video = chosen.payload["video"].as_str().map(PathBuf::from);
+            feed.curtain
+                .set_video(video.filter(|video| video.is_file()));
+        }
         let details = json!({ "version": env!("CARGO_PKG_VERSION") });
         let activity = Activity::open(&log, &new_id(), &details)?;
         let clip_exports = clips::start(log_path, encoder.clone(), news.clone());
@@ -277,6 +301,7 @@ impl Worker {
             tags,
             session: None,
             music: None,
+            playlist: None,
             activity,
             clip_exports,
             _lock: lock,
@@ -301,6 +326,25 @@ impl Worker {
             },
             Command::Tag(target, tags) => self.tag(target, tags),
             Command::Music(happened, at) => self.note_music(happened, at),
+            Command::Playlist(happened, at) => self.note_playlist(happened, at),
+            Command::PlaylistChanged(songs, skipped) => {
+                let details = json!({ "songs": songs, "skipped": skipped });
+                self.activity
+                    .note(&self.log, "playlist.changed", &details)?;
+                Ok(())
+            }
+            Command::CurtainVideo(video) => {
+                let details = json!({ "video": video.to_string_lossy() });
+                self.activity.note(&self.log, "curtain.chosen", &details)?;
+                Ok(())
+            }
+            Command::Curtain(down, at) => {
+                let kind = match down {
+                    true => "curtain.lowered",
+                    false => "curtain.raised",
+                };
+                self.note(kind, json!({}), at)
+            }
             Command::Cover(showing, at) => {
                 let details = cover_details(&showing);
                 self.note("blur.changed", details, at)
@@ -413,6 +457,47 @@ impl Worker {
         self.note(kind, details, at)
     }
 
+    /// The Green Room's songs take the place of the other music for a while. For a
+    /// recording that is all the same music.
+    fn note_playlist(&mut self, happened: Happened, at: Instant) -> Outcome {
+        let (kind, details) = match happened {
+            Happened::Started { song, volume } => {
+                let began = self.playlist.as_ref().map_or(at, |(_, began)| *began);
+                let playing = LiveMusic {
+                    song,
+                    volume,
+                    since: at,
+                };
+                self.playlist = Some((playing, began));
+                ("music.started", self.music_details(at))
+            }
+            Happened::Volume(volume) => {
+                if let Some((playing, _)) = &mut self.playlist {
+                    playing.volume = volume;
+                }
+                ("music.volume", json!({ "volume": volume }))
+            }
+            Happened::Stopped => {
+                let away = self.playlist.take();
+                let away = away.map(|(_, began)| at.saturating_duration_since(began));
+                match (&mut self.music, away) {
+                    (Some(music), Some(away)) => {
+                        // It waited where it was.
+                        music.since += away;
+                        ("music.started", self.music_details(at))
+                    }
+                    _ => ("music.stopped", json!({})),
+                }
+            }
+            Happened::Mode(_) => return Ok(()),
+            Happened::Failed(problem) => {
+                self.news.say(problem);
+                return Ok(());
+            }
+        };
+        self.note(kind, details, at)
+    }
+
     /// Writes something down for this run of the app, and for the recording if there is
     /// one, along with where in it that was.
     fn note(&mut self, kind: &str, mut details: Value, at: Instant) -> Outcome {
@@ -426,7 +511,8 @@ impl Worker {
     }
 
     fn music_details(&self, at: Instant) -> Value {
-        match &self.music {
+        let music = self.playlist.as_ref().map(|(playing, _)| playing);
+        match music.or(self.music.as_ref()) {
             Some(music) => json!({
                 "song": music.song.to_string_lossy(),
                 "volume": music.volume,
@@ -480,7 +566,12 @@ impl Worker {
             fps,
             &self.current_tags(),
         )?);
-        if self.music.is_some() {
+        if self.feed.curtain.is_down()
+            && let Some(session) = &mut self.session
+        {
+            session.note(&self.log, "curtain.lowered", json!({ "at_ms": 0 }))?;
+        }
+        if self.music.is_some() || self.playlist.is_some() {
             let mut details = self.music_details(at);
             details["at_ms"] = 0.into();
             if let Some(session) = &mut self.session {

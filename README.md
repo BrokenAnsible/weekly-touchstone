@@ -74,7 +74,9 @@ touchstone-studio
 | `Shift+P` | Move or resize the overlay |
 | `Shift+5` / `6` / `7` / `8` | Blur the top, bottom, right or left edge |
 | `Shift+0` | Blur everything, with a message on top |
-| `Ctrl+1` to `Ctrl+9` | Switch to another source |
+| `Ctrl+1` / `Ctrl+2` | Go to the dressing room, or the Green Room |
+| `Ctrl+3` to `Ctrl+9` | Switch to a device |
+| `E` / `Shift+E` | In the Green Room: edit its playlist, or choose its video |
 | `1` to `9` | Change your character's mood |
 | `Shift+[` / `Shift+]` | Volume of your voice, while a character is on |
 
@@ -82,8 +84,8 @@ Use headphones with `M` if your sound input is a microphone, or it may squeal.
 
 ### Switch between devices
 
-Each capture device or webcam is a numbered source, shown above the sound meter. Press
-`Ctrl` and its number to switch to it, and its sound comes along. You cannot switch while recording or
+Your capture devices and webcams start at `Ctrl+3`, in the order they have in your settings.
+The keys are shown above the sound meter. Press one to switch to it, and its sound comes along. You cannot switch while recording or
 clipping.
 
 A capture device uses its own sound. A webcam uses its own microphone, or your default
@@ -201,7 +203,7 @@ a clip for talking, the character bounces along with your voice instead, so even
 `idle.png` works. WebM (VP9), MOV, APNG, PNG, GIF and WebP can be transparent. Clips look best
 when they are the same size, loop, and start and end in the same pose.
 
-The **dressing room** is the last source. Only your character is shown there and recording is
+The **dressing room** is on `Ctrl+1`. Only your character is shown there and recording is
 off, so you can try things in peace. `P` changes the character, or reads its clips again.
 
 On a game, `P` puts the character on, and you move it like any overlay. Your microphone is on
@@ -210,6 +212,25 @@ own, so changing a clip's music never removes it. Wear headphones, or the microp
 game too. If the wrong microphone is used, name the right one under `[voice]` in the settings.
 
 On a webcam, the character uses the webcam's own sound.
+
+### Let people wait in the Green Room
+
+`Ctrl+2` lowers a curtain in front of your game: a video that loops, with music, while you get
+ready or take a break. Going back to your device raises it, and the video fades into the game
+while the music fades into the game's sound.
+
+- Put videos in `~/Videos/weekly-touchstone/green-room`. MP4, MKV, WebM and MOV work, and so do
+  pictures. `Shift+E` chooses between them.
+- Everything in `~/Music/weekly-touchstone/green-room` plays, one after another, and then again.
+  New songs join in by themselves. `E` changes the order with `Shift+J` and `Shift+K`, and
+  `Space` skips a song without deleting it. Without any songs, you hear the video.
+- The music you play during games waits, and carries on when the curtain goes up.
+- Your microphone is off in there. Your character stays on screen if you put it on.
+
+The device keeps running behind the curtain, so you can start recording in the Green Room and
+go straight into the game, or lower the curtain in the middle of a recording. The bar shows
+which one is waiting, such as `[Green Room] Switch`. You still cannot change to another device
+while recording.
 
 ### Blur what viewers should not see
 

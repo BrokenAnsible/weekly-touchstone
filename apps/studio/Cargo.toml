@@ -10,6 +10,7 @@ touchstone-capture = { version = "0.1.0", path = "../../crates/capture" }
 touchstone-character = { version = "0.1.0", path = "../../crates/character" }
 touchstone-core = { version = "0.1.0", path = "../../crates/core" }
 touchstone-cover = { version = "0.1.0", path = "../../crates/cover" }
+touchstone-curtain = { version = "0.1.0", path = "../../crates/curtain" }
 touchstone-edit = { version = "0.1.0", path = "../../crates/edit" }
 touchstone-library = { version = "0.1.0", path = "../../crates/library" }
 touchstone-log = { version = "0.1.0", path = "../../crates/log" }

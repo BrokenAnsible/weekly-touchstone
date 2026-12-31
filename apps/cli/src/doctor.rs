@@ -67,7 +67,7 @@ pub fn checks(config: &Config, config_check: Check) -> Vec<(String, Check)> {
         )),
         Ok(found) => {
             for source in found {
-                let title = format!("{} {}", source.number, source.name);
+                let title = source.name.clone();
                 checks.push((title, picture(&source)));
                 checks.push(("  sound".into(), sound(&source)));
             }

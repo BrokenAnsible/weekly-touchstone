@@ -51,7 +51,14 @@ enum Command {
     Step { louder: bool },
     NextMode,
     Hush(bool),
+    UseList(List),
+    Follow(Share),
 }
+
+/// Gives the songs of a playlist, in order.
+type List = Box<dyn Fn() -> Vec<PathBuf> + Send>;
+/// Says how much of the music should be heard now, from 0 to 1.
+type Share = Box<dyn Fn() -> f32 + Send>;
 
 /// Clones control the same deck.
 #[derive(Clone)]
@@ -83,6 +90,8 @@ impl Deck {
             next_due: Instant::now(),
             speakers: None,
             hushed: false,
+            list: None,
+            share: Box::new(|| 1.0),
             heard,
             happened,
         };
@@ -116,6 +125,17 @@ impl Deck {
         self.send(Command::Hush(hushed));
     }
 
+    /// Goes through these songs instead of the ones in the folder.
+    pub fn use_list(&self, list: impl Fn() -> Vec<PathBuf> + Send + 'static) {
+        self.send(Command::UseList(Box::new(list)));
+    }
+
+    /// Lets something else fade the music, for the speakers and for recordings. While
+    /// nothing should be heard the song waits where it is.
+    pub fn follow(&self, share: impl Fn() -> f32 + Send + 'static) {
+        self.send(Command::Follow(Box::new(share)));
+    }
+
     pub fn playing(&self) -> Playing {
         self.state.lock().unwrap().clone()
     }
@@ -138,6 +158,8 @@ struct Player<H, W> {
     next_due: Instant,
     speakers: Option<Monitor>,
     hushed: bool,
+    list: Option<List>,
+    share: Share,
     heard: H,
     happened: W,
 }
@@ -190,6 +212,8 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
                 (self.happened)(Happened::Mode(mode), Instant::now());
             }
             Command::Hush(hushed) => self.hushed = hushed,
+            Command::UseList(list) => self.list = Some(list),
+            Command::Follow(share) => self.share = share,
         }
     }
 
@@ -225,8 +249,14 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
     /// Moves on from the song that is playing.
     fn go_on(&mut self, mode: MusicMode) {
         let Some(reel) = &self.reel else { return };
-        let found = self.folder.as_deref().and_then(|folder| songs(folder).ok());
-        let next = next_song(mode, &found.unwrap_or_default(), &reel.song, fastrand_below);
+        let found = match &self.list {
+            Some(list) => list(),
+            None => {
+                let found = self.folder.as_deref().map(songs);
+                found.and_then(Result::ok).unwrap_or_default()
+            }
+        };
+        let next = next_song(mode, &found, &reel.song, fastrand_below);
         match next {
             Some(song) => self.open(song),
             None => self.stop(),
@@ -235,11 +265,17 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
 
     fn play_what_is_due(&mut self) {
         let now = Instant::now();
+        let share = (self.share)().clamp(0.0, 1.0);
+        if share == 0.0 && self.reel.is_some() {
+            self.speakers = None;
+            self.next_due = now;
+            return;
+        }
         while let Some(reel) = &mut self.reel {
             if reel.started && self.next_due > now {
                 return;
             }
-            let piece = match reel.decoder.items.try_recv() {
+            let mut piece = match reel.decoder.items.try_recv() {
                 Ok(piece) => piece,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) if reel.started => {
@@ -265,6 +301,9 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
                 (self.happened)(Happened::Started { song, volume }, self.next_due);
             }
             let gain = music_gain(volume);
+            if share < 1.0 {
+                piece.iter_mut().for_each(|sample| *sample *= share);
+            }
             (self.heard)(Heard {
                 at: self.next_due,
                 samples: &piece,
@@ -372,5 +411,53 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(matches!(events.lock().unwrap()[0], Happened::Failed(_)));
         assert_eq!(deck.playing().song, None);
+    }
+
+    #[test]
+    fn it_waits_where_it_is_while_nothing_should_be_heard() {
+        let song = std::env::temp_dir().join(format!("touchstone-wait-{}.wav", std::process::id()));
+        let mut make = ffmpeg();
+        make.stdin(Stdio::null())
+            .args(["-f", "lavfi", "-i", "sine=frequency=300:duration=1.5"])
+            .arg(&song);
+        Running::start(&mut make).unwrap().wait().unwrap();
+        let share = Arc::new(Mutex::new(1.0_f32));
+        let played = Arc::new(Mutex::new(Vec::new()));
+        let pieces = played.clone();
+        let deck = Deck::new(
+            None,
+            MusicMode::Playlist,
+            100,
+            move |heard| {
+                let peak = heard.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+                pieces.lock().unwrap().push(peak);
+            },
+            |_, _| {},
+        );
+        let (level, only) = (share.clone(), song.clone());
+        deck.follow(move || *level.lock().unwrap());
+        deck.use_list(move || vec![only.clone()]);
+        deck.play(song.clone());
+        let count = || played.lock().unwrap().len();
+        thread::sleep(Duration::from_millis(700));
+        *share.lock().unwrap() = 0.0;
+        thread::sleep(Duration::from_millis(100));
+        let before = count();
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(count(), before);
+        assert_eq!(deck.playing().song.as_ref(), Some(&song));
+        // Goes on from there, and round again.
+        *share.lock().unwrap() = 0.25;
+        thread::sleep(Duration::from_millis(1800));
+        deck.stop();
+        std::fs::remove_file(&song).unwrap();
+        let pieces = played.lock().unwrap();
+        assert!(
+            (130..200).contains(&(pieces.len() - before)),
+            "{}",
+            pieces.len()
+        );
+        let ratio = pieces[before + 20] / pieces[before - 20];
+        assert!((ratio - 0.25).abs() < 0.05, "{ratio}");
     }
 }

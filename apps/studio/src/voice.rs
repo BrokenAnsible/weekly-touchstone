@@ -36,6 +36,10 @@ pub struct Voice(Arc<Mutex<Option<Heard>>>);
 
 /// Whether a microphone of its own is needed now. A webcam already comes with your voice.
 fn is_needed(selector: &Selector, feed: &Feed) -> bool {
+    // Nobody should hear you getting ready.
+    if feed.curtain.is_down() {
+        return false;
+    }
     match selector.source().map(|source| source.kind) {
         Some(Kind::DressingRoom) => true,
         Some(Kind::Capture) => feed.overlay.showing().is_some_and(|on| on.is_moving),
@@ -109,7 +113,7 @@ impl Voice {
             // The character talks along whatever the volume is, even when it is muted.
             feed.cast.say(ears.hear(&chunk.samples, source.rate));
             let mut samples = even.out(&chunk.samples);
-            volume.apply(volumes.of(YOURS), &mut samples);
+            volume.apply(volumes.of(YOURS), 1.0, &mut samples);
             level = loudness(&samples).max(level - 0.02);
             *self.0.lock().unwrap() = Some(Heard {
                 name: source.name.clone(),

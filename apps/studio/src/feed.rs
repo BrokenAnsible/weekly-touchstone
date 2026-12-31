@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 use rune::{Pixels, Waker};
 use touchstone_capture::{Frame, RgbaImage, Source};
 use touchstone_cover::Cover;
+use touchstone_curtain::Curtain;
 use touchstone_overlay::{Anchor, Moving, Overlay, Placement};
 
 use crate::cast::Cast;
+use crate::playlist::Playlist;
 use crate::recorder::Tape;
 use crate::selector::Selector;
 
@@ -19,6 +21,8 @@ const RETRY_EVERY: Duration = Duration::from_secs(2);
 const ROOM_SIZE: (u32, u32) = (1920, 1080);
 const ROOM_COLOR: [u8; 4] = [38, 34, 48, 255];
 const ROOM_EVERY: Duration = Duration::from_millis(33);
+/// Without a new picture for this long, the curtain has to manage alone.
+const QUIET: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -51,6 +55,11 @@ pub struct Feed {
     /// On top of what is covered, and part of the picture just the same.
     pub overlay: Overlay,
     pub cast: Cast,
+    /// The Green Room: in front of what is covered, but behind the overlay.
+    pub curtain: Curtain,
+    pub playlist: Playlist,
+    /// When the last picture came from a device.
+    lively: Arc<Mutex<Instant>>,
     /// The character in the dressing room.
     room: Overlay,
     hidden: Arc<AtomicBool>,
@@ -67,6 +76,9 @@ impl Feed {
             cover,
             overlay: Overlay::default(),
             cast: Cast::default(),
+            curtain: Curtain::default(),
+            playlist: Playlist::default(),
+            lively: Arc::new(Mutex::new(Instant::now())),
             room: Overlay::default(),
             hidden: Arc::default(),
         }
@@ -137,8 +149,31 @@ impl Feed {
         self.set_status(Status::Starting);
     }
 
+    /// Keeps the curtain moving while a device is still starting, or is not even on.
+    fn keep_curtain_moving(&self) {
+        let feed = self.clone();
+        thread::spawn(move || {
+            loop {
+                thread::sleep(ROOM_EVERY);
+                let is_quiet = feed.lively.lock().unwrap().elapsed() > QUIET;
+                if !is_quiet || feed.hidden.load(Ordering::Relaxed) || feed.curtain.level() == 0.0 {
+                    continue;
+                }
+                let alone = feed.curtain.alone(ROOM_SIZE);
+                let mut image = alone.unwrap_or_else(|| {
+                    let mut image = RgbaImage::new(ROOM_SIZE.0, ROOM_SIZE.1);
+                    feed.curtain.draw(&mut image);
+                    image
+                });
+                feed.overlay.draw(&mut image);
+                feed.picture.set(ROOM_SIZE.0, ROOM_SIZE.1, image.into_raw());
+            }
+        });
+    }
+
     /// Reads whichever source is on. One that fails or is unplugged is tried again.
     pub fn start(&self, selector: Selector, waker: Waker) {
+        self.keep_curtain_moving();
         let feed = self.clone();
         thread::spawn(move || {
             loop {
@@ -189,12 +224,22 @@ impl Feed {
                 since = captured;
                 continue;
             }
-            // One damaged frame is not worth stopping for.
-            let Ok(mut image) = frame.to_rgba() else {
-                continue;
+            let alone = self.curtain.alone((frame.width, frame.height));
+            let (mut image, changed) = match alone {
+                Some(image) => (image, true),
+                None => {
+                    // One damaged frame is not worth stopping for.
+                    let Ok(mut image) = frame.to_rgba() else {
+                        continue;
+                    };
+                    let covered = self.cover.draw(&mut image);
+                    let curtained = self.curtain.draw(&mut image);
+                    (image, covered || curtained)
+                }
             };
-            let covered = self.cover.draw(&mut image);
-            if self.overlay.draw(&mut image) || covered {
+            *self.lively.lock().unwrap() = Instant::now();
+            self.curtain.arrived(place);
+            if self.overlay.draw(&mut image) || changed {
                 // Better to miss a frame than to show what should be covered.
                 let Ok(redrawn) = frame.redrawn(&image) else {
                     continue;

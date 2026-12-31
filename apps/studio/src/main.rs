@@ -8,6 +8,7 @@ mod level;
 mod music_box;
 mod news;
 mod placing;
+mod playlist;
 mod recorder;
 mod screenshot;
 mod selector;
@@ -25,6 +26,7 @@ use feed::{Feed, Status};
 use music_box::{Choice, MusicBox};
 use news::News;
 use placing::{Picked, PictureBox, Placed, Placing};
+use playlist::{Edited, PlaylistBox};
 use recorder::{Command, Progress, Recorder};
 use rune::tok::{self, type_};
 use rune::{AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, el, row, text};
@@ -33,14 +35,19 @@ use sound::Sound;
 use tag_box::{TagBox, Target};
 use touchstone_capture::{Source, sources};
 use touchstone_character::{Actor, characters};
-use touchstone_core::{Config, Keys};
+use touchstone_core::{Config, Keys, MusicMode};
 use touchstone_cover::{Cover, Part, Showing};
+use touchstone_curtain::videos;
 use touchstone_library::Kind;
+use touchstone_media::audio_tracks;
 use touchstone_music::{Deck, Playing, title};
 use touchstone_overlay::{Showing as OverlayShowing, pictures};
 use viewer_screen::ViewerScreen;
 use voice::{Voice, YOURS};
 
+/// The first two numbers are for these. Devices come after them.
+const DRESSING_ROOM: u8 = 1;
+const GREEN_ROOM: u8 = 2;
 const MESSAGE_SECONDS: f64 = 5.0;
 const METER_STEPS: f32 = 40.0;
 const METER_WIDTH: f32 = 160.0;
@@ -54,6 +61,13 @@ struct Studio {
     voice: Voice,
     /// Plays the live background music.
     deck: Deck,
+    /// Plays the Green Room's playlist.
+    green_deck: Deck,
+    /// The device that was on last, which is what the curtain hangs in front of.
+    last_device: usize,
+    was_down: bool,
+    playlist_box: Option<PlaylistBox>,
+    video_box: Option<PictureBox>,
     recorder: Recorder,
     /// Taken by the recorder thread when it starts.
     commands: Option<Receiver<Command>>,
@@ -79,6 +93,7 @@ struct Studio {
     moods: Option<String>,
     tags: Vec<String>,
     music: Playing,
+    green_music: Playing,
     blur: Showing,
     overlay: Option<OverlayShowing>,
     message: Option<Message>,
@@ -108,6 +123,8 @@ struct Bindings {
     game_louder: Chord,
     voice_softer: Chord,
     voice_louder: Chord,
+    playlist: Chord,
+    green_room_video: Chord,
     overlay: Chord,
     overlay_place: Chord,
     blur: [(Chord, Part); 5],
@@ -134,6 +151,8 @@ impl Bindings {
             game_louder: chord("game_louder", &keys.game_louder)?,
             voice_softer: chord("voice_softer", &keys.voice_softer)?,
             voice_louder: chord("voice_louder", &keys.voice_louder)?,
+            playlist: chord("playlist", &keys.playlist)?,
+            green_room_video: chord("green_room_video", &keys.green_room_video)?,
             overlay: chord("overlay", &keys.overlay)?,
             overlay_place: chord("overlay_place", &keys.overlay_place)?,
             blur: [
@@ -181,15 +200,36 @@ impl Studio {
             move |heard| tape.push_music(&heard),
             move |happened, at| writer.send(Command::Music(happened, at)),
         );
+        feed.playlist.set_folder(config.music.green_room_folder());
+        let curtain = feed.curtain.clone();
+        deck.follow(move || 1.0 - curtain.level());
+        let (tape, writer) = (feed.tape.clone(), recorder.clone());
+        let green_deck = Deck::new(
+            None,
+            MusicMode::Playlist,
+            config.music.volume,
+            move |heard| tape.push_music(&heard),
+            move |happened, at| writer.send(Command::Playlist(happened, at)),
+        );
+        let curtain = feed.curtain.clone();
+        green_deck.follow(move || curtain.level());
+        let (curtain, playlist) = (feed.curtain.clone(), feed.playlist.clone());
+        green_deck.use_list(move || green_songs(&playlist.songs(), curtain.video()));
         Ok(Self {
             keys: Bindings::new(&config.keys)?,
-            selector: Selector::new(with_dressing_room(
+            selector: Selector::new(with_rooms(
                 sources(&config).map_err(|error| error.to_string())?,
             )),
             config,
             feed,
             music: deck.playing(),
             deck,
+            green_music: green_deck.playing(),
+            green_deck,
+            last_device: 0,
+            was_down: false,
+            playlist_box: None,
+            video_box: None,
             sound: Sound::default(),
             voice: Voice::default(),
             recorder,
@@ -215,13 +255,186 @@ impl Studio {
     }
 }
 
-/// Adds the dressing room after the last source, if there is a number left.
-fn with_dressing_room(mut sources: Vec<Source>) -> Vec<Source> {
-    let last = sources.iter().map(|source| source.number).max();
-    if let Some(last) = last.filter(|last| *last < 9) {
-        sources.push(Source::dressing_room(last + 1));
+/// Gives the devices the numbers after the two rooms. The first device is still what is on
+/// when the app starts, so the dressing room goes to the end of the list.
+fn with_rooms(sources: Vec<Source>) -> Vec<Source> {
+    let mut sources: Vec<_> = sources
+        .into_iter()
+        .zip(GREEN_ROOM + 1..=9)
+        .map(|(mut source, number)| {
+            source.number = number;
+            source
+        })
+        .collect();
+    if !sources.is_empty() {
+        sources.push(Source::dressing_room(DRESSING_ROOM));
     }
     sources
+}
+
+/// What plays in the Green Room. Without a playlist, that is the video's own sound.
+fn green_songs(playlist: &[PathBuf], video: Option<PathBuf>) -> Vec<PathBuf> {
+    match playlist.is_empty() {
+        true => video
+            .filter(|video| audio_tracks(video).is_ok_and(|count| count > 0))
+            .into_iter()
+            .collect(),
+        false => playlist.to_vec(),
+    }
+}
+
+/// The Green Room.
+impl Studio {
+    fn in_green_room(&self) -> bool {
+        self.feed.curtain.is_down()
+    }
+
+    fn go_to(&mut self, number: u8) {
+        let recording = self.recorder.progress().is_some();
+        if number == GREEN_ROOM {
+            return self.enter_green_room();
+        }
+        if !self.in_green_room() || recording && number == DRESSING_ROOM {
+            // The recorder knows whether this is allowed right now.
+            return self.recorder.send(Command::Choose(number));
+        }
+        if number == DRESSING_ROOM {
+            self.feed.curtain.remove();
+            return self.recorder.send(Command::Choose(number));
+        }
+        let Some(place) = self.selector.find(number) else {
+            self.news.say(format!("There is no source {number}"));
+            return;
+        };
+        if place != self.selector.current() {
+            if recording {
+                self.news.say("Stop recording first, then switch sources");
+                return;
+            }
+            let source = &self.selector.all()[place];
+            if source.video_device().is_err() {
+                self.news.say(format!("{} is not connected", source.name));
+                return;
+            }
+            self.recorder.send(Command::Choose(number));
+        }
+        if self.feed.latest_frame(place).is_none() {
+            let name = &self.selector.all()[place].name;
+            self.news.say(format!(
+                "The curtain goes up as soon as {name} has a picture"
+            ));
+        }
+        self.feed.curtain.raise(place);
+    }
+
+    fn enter_green_room(&mut self) {
+        let Some(device) = self.selector.all().get(self.last_device) else {
+            return;
+        };
+        let video = self.feed.curtain.video();
+        if video.is_none_or(|video| !video.is_file()) {
+            let folder = self.config.folders.green_room().unwrap_or_default();
+            let first = videos(&folder).ok().and_then(|all| all.into_iter().next());
+            if first.is_none() {
+                self.news.say(format!(
+                    "No video for the Green Room yet. Put one in {}",
+                    folder.display()
+                ));
+            }
+            self.feed.curtain.set_video(first);
+        }
+        if self.in_dressing_room() {
+            self.recorder.send(Command::Choose(device.number));
+            self.feed.curtain.lower(true);
+        } else {
+            self.feed.curtain.lower(false);
+        }
+        self.play_green_music();
+    }
+
+    /// Starts from the top, unless it is playing.
+    fn play_green_music(&self) {
+        let songs = green_songs(&self.feed.playlist.songs(), self.feed.curtain.video());
+        let playing = self.green_deck.playing().song;
+        match songs.first() {
+            Some(first) if playing.is_none_or(|song| !songs.contains(&song)) => {
+                self.green_deck.play(first.clone());
+            }
+            Some(_) => {}
+            None => self.green_deck.stop(),
+        }
+    }
+
+    fn say_not_green(&self) {
+        self.news.say(format!(
+            "That is for the Green Room. Ctrl+{GREEN_ROOM} takes you there"
+        ));
+    }
+
+    fn edit_playlist(&mut self) {
+        let playlist = &self.feed.playlist;
+        let list = PlaylistBox::open(playlist.songs(), playlist.all());
+        match list.is_empty() {
+            true => {
+                let folder = self.config.music.green_room_folder().unwrap_or_default();
+                self.news.say(format!(
+                    "No songs yet. Put music you have the rights to use in {}",
+                    folder.display()
+                ));
+            }
+            false => self.playlist_box = Some(list),
+        }
+    }
+
+    fn choose_green_video(&mut self) {
+        let folder = self.config.folders.green_room().unwrap_or_default();
+        match videos(&folder) {
+            Ok(all) if !all.is_empty() => {
+                let all = PictureBox::open(all).called("Choose what the Green Room shows");
+                self.video_box = Some(all);
+            }
+            _ => self
+                .news
+                .say(format!("Put a video in {}", folder.display())),
+        }
+    }
+
+    /// Returns whether the key was for one of the Green Room's lists.
+    fn green_box_key(&mut self, event: &KeyEvent) -> bool {
+        if let Some(list) = &mut self.playlist_box {
+            match list.on_key(event) {
+                Edited::Nothing => {}
+                Edited::Changed => {
+                    let (songs, skipped) = (list.chosen().to_vec(), list.skipped().to_vec());
+                    self.feed.playlist.set(songs.clone(), skipped.clone());
+                    self.recorder.send(Command::PlaylistChanged(songs, skipped));
+                }
+                Edited::Done => {
+                    self.playlist_box = None;
+                    if self.in_green_room() {
+                        self.play_green_music();
+                    }
+                }
+            }
+            return true;
+        }
+        let Some(list) = &mut self.video_box else {
+            return false;
+        };
+        match list.on_key(event) {
+            Picked::Waiting => return true,
+            Picked::Cancelled => {}
+            Picked::Picture(video) => {
+                self.feed.curtain.set_video(Some(video.clone()));
+                self.recorder.send(Command::CurtainVideo(video));
+                if self.in_green_room() {
+                    self.play_green_music();
+                }
+            }
+        }
+        self.video_box = None;
+        true
+    }
 }
 
 impl Studio {
@@ -298,6 +511,9 @@ impl Studio {
             let sources = self.selector.all();
             let source = sources.iter().find(|s| usize::from(s.number) == number);
             self.news.say(match source {
+                _ if number == usize::from(GREEN_ROOM) => {
+                    format!("Ctrl+{number} takes you to the Green Room")
+                }
                 Some(source) => format!("Ctrl+{number} switches to {}", source.name),
                 None => "Numbers change your character's mood, once one is on".into(),
             });
@@ -504,12 +720,7 @@ fn setup(studio: &mut Studio, waker: Waker) {
     studio.feed.start(selector.clone(), waker);
     if let Some(commands) = studio.commands.take() {
         let (feed, sound) = (studio.feed.clone(), studio.sound.clone());
-        sound.start(
-            selector.clone(),
-            feed.tape.clone(),
-            feed.cast.clone(),
-            studio.news.clone(),
-        );
+        sound.start(selector.clone(), feed.clone(), studio.news.clone());
         studio.voice.start(
             &config.voice.device,
             selector.clone(),
@@ -535,10 +746,28 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     }
     if studio.source != studio.selector.current() {
         studio.source = studio.selector.current();
+        let on = studio.selector.source();
+        if on.is_some_and(|source| !source.is_dressing_room()) {
+            studio.last_device = studio.source;
+        }
         if studio.in_dressing_room() {
             studio.placing = None;
             studio.enter_dressing_room();
         }
+        changed = true;
+    }
+    let down = studio.in_green_room();
+    if down != studio.was_down {
+        studio.was_down = down;
+        studio.recorder.send(Command::Curtain(down, Instant::now()));
+        changed = true;
+    }
+    if !down && studio.feed.curtain.level() == 0.0 && studio.green_deck.playing().song.is_some() {
+        studio.green_deck.stop();
+    }
+    let green_music = studio.green_deck.playing();
+    if green_music != studio.green_music {
+        studio.green_music = green_music;
         changed = true;
     }
     if let Some(actor) = studio.feed.cast.take_arrival() {
@@ -625,6 +854,9 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         studio.choose_song(event);
         return true;
     }
+    if studio.green_box_key(event) {
+        return true;
+    }
     if let Some(picture_box) = &mut studio.picture_box {
         match picture_box.on_key(event) {
             Picked::Waiting => return true,
@@ -667,6 +899,7 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
             studio.viewer = None;
             studio.sound.hush(false);
             studio.deck.hush(false);
+            studio.green_deck.hush(false);
             studio.feed.hide(false);
         }
         return used;
@@ -693,7 +926,9 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if let Some(number) = number("ctrl+") {
-        studio.recorder.send(Command::Choose(number));
+        if !tx.key_repeat() {
+            studio.go_to(number);
+        }
         return true;
     }
     if studio.in_dressing_room() {
@@ -732,7 +967,30 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         studio.open_tag_box(Target::Live, &tags, tx);
         return true;
     }
-    let action: fn(&mut Studio) = if is(&studio.keys.record) {
+    let green = studio.in_green_room();
+    let action: fn(&mut Studio) = if green && is(&studio.keys.music) || is(&studio.keys.playlist) {
+        |studio| match studio.in_green_room() {
+            true => studio.edit_playlist(),
+            false => studio.say_not_green(),
+        }
+    } else if is(&studio.keys.green_room_video) {
+        |studio| match studio.in_green_room() {
+            true => studio.choose_green_video(),
+            false => studio.say_not_green(),
+        }
+    } else if green && is(&studio.keys.next_song) {
+        |studio| studio.green_deck.next()
+    } else if green && is(&studio.keys.softer) {
+        |studio| studio.green_deck.step_volume(false)
+    } else if green && is(&studio.keys.louder) {
+        |studio| studio.green_deck.step_volume(true)
+    } else if green && is(&studio.keys.music_mode) {
+        |studio| {
+            studio
+                .news
+                .say("The playlist always plays in order, and then again")
+        }
+    } else if is(&studio.keys.record) {
         |studio| {
             studio
                 .recorder
@@ -802,6 +1060,7 @@ fn open_viewer(studio: &mut Studio) {
         Some(viewer) => {
             studio.sound.hush(true);
             studio.deck.hush(true);
+            studio.green_deck.hush(true);
             studio.feed.hide(true);
             studio.viewer = Some(viewer);
         }
@@ -856,10 +1115,13 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                 )
                 .children(studio.moods.clone().map(|moods| line(moods, theme.text)))
                 .child(line(tag_box::describe(&studio.tags), theme.text))
-                .child(line(
-                    describe_music(&studio.music, &studio.config.keys),
-                    theme.text_secondary,
-                ))
+                .child(match studio.was_down {
+                    true => green_section(studio),
+                    false => line(
+                        describe_music(&studio.music, &studio.config.keys),
+                        theme.text_secondary,
+                    ),
+                })
                 .children((!dressing).then(|| {
                     line(
                         placing::describe(studio.overlay.as_ref(), &studio.config.keys),
@@ -880,6 +1142,10 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                     tag_box.view()
                 } else if let Some(music_box) = &studio.music_box {
                     music_box.view()
+                } else if let Some(playlist_box) = &studio.playlist_box {
+                    playlist_box.view()
+                } else if let Some(video_box) = &studio.video_box {
+                    video_box.view()
                 } else if let Some(picture_box) = &studio.picture_box {
                     picture_box.view()
                 } else if let Some(placing) = &studio.placing {
@@ -890,28 +1156,95 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
         )
 }
 
-/// Every source and its number, with the one that is on lit up.
+/// Every place and its number, with the one that is on lit up.
 fn source_bar(studio: &Studio) -> El {
     let theme = tok::theme(true);
-    let mut bar = row().w_full().gap(8.0);
+    let green = studio.was_down;
+    let mut places: Vec<(u8, String, bool)> = Vec::new();
     for (place, source) in studio.selector.all().iter().enumerate() {
         let on = place == studio.source;
+        // It is on, but only the curtain in front of it is seen.
+        let name = match on && green {
+            true => format!("[Green Room] {}", source.name),
+            false => source.name.clone(),
+        };
+        places.push((source.number, name, on));
+    }
+    if !places.is_empty() {
+        places.push((GREEN_ROOM, "Green Room".into(), green));
+    }
+    places.sort_by_key(|(number, _, _)| *number);
+    let mut bar = row().w_full().gap(8.0);
+    for (number, name, on) in places {
         let color = if on { theme.text } else { theme.text_secondary };
         let mut item = el()
-            .key(format!("source-{}", source.number))
+            .key(format!("source-{number}"))
             .px(8.0)
             .py(3.0)
             .radius(5.0)
-            .child(line(
-                format!("Ctrl+{}  {}", source.number, source.name),
-                color,
-            ));
+            .child(line(format!("Ctrl+{number}  {name}"), color));
         if on {
-            item = item.fill(theme.control_off);
+            item = item.fill(match green {
+                true => green_color().alpha(0.22),
+                false => theme.control_off,
+            });
         }
         bar = bar.child(item);
     }
     bar
+}
+
+fn green_color() -> Color {
+    Color::srgb_u8(90, 200, 120)
+}
+
+/// The Green Room's own music and video, set apart from the music for the game.
+fn green_section(studio: &Studio) -> El {
+    let theme = tok::theme(true);
+    let keys = &studio.config.keys;
+    let key = |key: &str| key.to_uppercase();
+    let video = studio.feed.curtain.video();
+    let video = video.map_or("no video".into(), |video| touchstone_overlay::name(&video));
+    let songs = studio.feed.playlist.songs();
+    let playing = &studio.green_music;
+    let song = match (&playing.song, songs.is_empty()) {
+        (Some(_), true) => "No songs, so you hear the video".into(),
+        (None, true) => "No songs yet".into(),
+        (None, false) => "Playlist".into(),
+        (Some(song), false) => {
+            let place = songs.iter().position(|other| other == song);
+            let place = place.map_or(String::new(), |n| {
+                format!("{} of {}   ", n + 1, songs.len())
+            });
+            format!("Playlist: {place}{}", title(song))
+        }
+    };
+    col()
+        .key("green-room")
+        .w_full()
+        .px(10.0)
+        .py(6.0)
+        .gap(4.0)
+        .radius(6.0)
+        .fill(green_color().alpha(0.12))
+        .child(line(
+            format!(
+                "GREEN ROOM   showing {video}      {}: change      your microphone is off",
+                key(&keys.green_room_video)
+            ),
+            green_color(),
+        ))
+        .child(line(
+            format!(
+                "{song}   {}%      {} {}: volume   {}: next song   {}: edit playlist",
+                playing.volume,
+                key(&keys.softer),
+                key(&keys.louder),
+                key(&keys.next_song),
+                key(&keys.playlist)
+            ),
+            theme.text,
+        ))
 }
 
 fn meter(key: &str, meter: &Meter, color: Color) -> El {

@@ -102,6 +102,7 @@ impl Placing {
 pub struct PictureBox {
     pictures: Vec<PathBuf>,
     index: usize,
+    title: &'static str,
 }
 
 pub enum Picked {
@@ -112,7 +113,16 @@ pub enum Picked {
 
 impl PictureBox {
     pub fn open(pictures: Vec<PathBuf>) -> Self {
-        Self { pictures, index: 0 }
+        Self {
+            pictures,
+            index: 0,
+            title: "Choose who or what goes on",
+        }
+    }
+
+    pub fn called(mut self, title: &'static str) -> Self {
+        self.title = title;
+        self
     }
 
     pub fn on_key(&mut self, event: &KeyEvent) -> Picked {
@@ -131,7 +141,8 @@ impl PictureBox {
     pub fn view(&self) -> El {
         let theme = tok::theme(true);
         let title = format!(
-            "Choose who or what goes on, {} of {}.    J K: move    Enter: use it    Esc: cancel",
+            "{}, {} of {}.    J K: move    Enter: use it    Esc: cancel",
+            self.title,
             self.index + 1,
             self.pictures.len()
         );

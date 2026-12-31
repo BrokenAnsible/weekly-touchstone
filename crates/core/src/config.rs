@@ -103,6 +103,7 @@ pub struct Folders {
     screenshots: String,
     overlays: String,
     characters: String,
+    green_room: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -130,6 +131,7 @@ pub const VOLUMES: [u8; 5] = [10, 25, 50, 75, 100];
 pub struct Music {
     folder: String,
     short_folder: String,
+    green_room_folder: String,
     short_seconds: u32,
     pub mode: MusicMode,
     pub volume: u8,
@@ -140,6 +142,7 @@ impl Default for Music {
         Self {
             folder: String::new(),
             short_folder: String::new(),
+            green_room_folder: String::new(),
             short_seconds: 15,
             mode: MusicMode::default(),
             volume: 25,
@@ -157,6 +160,14 @@ impl Music {
         match self.short_folder.is_empty() {
             true => Some(self.folder()?.join("clips")),
             false => choose(&self.short_folder, dirs::audio_dir(), "Music"),
+        }
+    }
+
+    /// Everything in here plays in the Green Room. Inside the music folder unless set.
+    pub fn green_room_folder(&self) -> Option<PathBuf> {
+        match self.green_room_folder.is_empty() {
+            true => Some(self.folder()?.join("green-room")),
+            false => choose(&self.green_room_folder, dirs::audio_dir(), "Music"),
         }
     }
 
@@ -254,6 +265,8 @@ pub struct Keys {
     pub game_louder: String,
     pub voice_softer: String,
     pub voice_louder: String,
+    pub playlist: String,
+    pub green_room_video: String,
     pub overlay: String,
     pub overlay_place: String,
     pub blur_top: String,
@@ -281,6 +294,8 @@ impl Default for Keys {
             game_louder: "]".into(),
             voice_softer: "shift+[".into(),
             voice_louder: "shift+]".into(),
+            playlist: "e".into(),
+            green_room_video: "shift+e".into(),
             overlay: "p".into(),
             overlay_place: "shift+p".into(),
             blur_top: "shift+5".into(),
@@ -294,7 +309,7 @@ impl Default for Keys {
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 22] {
+    pub fn all(&self) -> [(&'static str, &str); 24] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -311,6 +326,8 @@ impl Keys {
             ("game_louder", &self.game_louder),
             ("voice_softer", &self.voice_softer),
             ("voice_louder", &self.voice_louder),
+            ("playlist", &self.playlist),
+            ("green_room_video", &self.green_room_video),
             ("overlay", &self.overlay),
             ("overlay_place", &self.overlay_place),
             ("blur_top", &self.blur_top),
@@ -335,6 +352,15 @@ impl Folders {
     /// Pictures to lay over the game. Next to the screenshots unless set.
     pub fn overlays(&self) -> Option<PathBuf> {
         beside_pictures(&self.overlays, "overlays")
+    }
+
+    /// Videos for people to watch while they wait.
+    pub fn green_room(&self) -> Option<PathBuf> {
+        let folder = choose(&self.green_room, dirs::video_dir(), "Videos")?;
+        Some(match self.green_room.is_empty() {
+            true => folder.join("green-room"),
+            false => folder,
+        })
     }
 
     /// A folder of clips for each character. Next to the screenshots unless set.

@@ -94,8 +94,9 @@ fn setup() -> Outcome {
     // With one source there is nothing to switch to.
     if sources.len() > 1 {
         let keys: Vec<String> = sources
-            .iter()
-            .map(|(number, source)| format!("{number} for {}", source.name))
+            .values()
+            .zip(3..=9)
+            .map(|(source, key)| format!("Ctrl+{key} for {}", source.name))
             .collect();
         println!("In the app, press {}.", keys.join(", "));
     }

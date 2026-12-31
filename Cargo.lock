@@ -2497,6 +2497,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "touchstone-curtain"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "touchstone-media",
+]
+
+[[package]]
 name = "touchstone-edit"
 version = "0.1.0"
 dependencies = [
@@ -2579,6 +2587,7 @@ dependencies = [
  "touchstone-character",
  "touchstone-core",
  "touchstone-cover",
+ "touchstone-curtain",
  "touchstone-edit",
  "touchstone-library",
  "touchstone-log",

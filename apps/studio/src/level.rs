@@ -64,8 +64,9 @@ impl Level {
         }
     }
 
-    pub fn apply(&mut self, volume: u8, samples: &mut [f32]) {
-        let goal = music_gain(volume);
+    /// `share` is how much of it should be heard, from 0 to 1.
+    pub fn apply(&mut self, volume: u8, share: f32, samples: &mut [f32]) {
+        let goal = music_gain(volume) * share;
         for frame in samples.as_chunks_mut::<2>().0 {
             self.gain += (goal - self.gain).clamp(-self.fade, self.fade);
             // As it came in, down to the last bit.
@@ -117,7 +118,7 @@ mod tests {
     fn the_usual_volume_changes_nothing() {
         let before = tone(1.0);
         let mut after = before.clone();
-        Level::new(100, 48_000).apply(100, &mut after);
+        Level::new(100, 48_000).apply(100, 1.0, &mut after);
         assert_eq!(before, after);
     }
 
@@ -125,25 +126,25 @@ mod tests {
     fn a_change_is_smooth_and_gets_there() {
         let mut level = Level::new(100, 48_000);
         let mut steady = vec![0.5; 48_000];
-        level.apply(0, &mut steady);
+        level.apply(0, 1.0, &mut steady);
         let jump = steady.as_chunks::<2>().0.windows(2);
         let jump = jump.map(|pair| (pair[0][0] - pair[1][0]).abs());
         assert!(jump.fold(0.0, f32::max) < 0.001);
         assert_eq!(steady.last(), Some(&0.0));
         // And back to exactly what comes in.
-        level.apply(100, &mut vec![0.5; 48_000]);
+        level.apply(100, 1.0, &mut vec![0.5; 48_000]);
         let mut after = tone(0.3);
-        level.apply(100, &mut after);
+        level.apply(100, 1.0, &mut after);
         assert_eq!(after, tone(0.3));
     }
 
     #[test]
     fn louder_never_goes_over_the_top() {
         let mut quiet = tone(0.1);
-        Level::new(200, 48_000).apply(200, &mut quiet);
+        Level::new(200, 48_000).apply(200, 1.0, &mut quiet);
         assert!((peak(&quiet) - 0.283).abs() < 0.01, "{}", peak(&quiet));
         let mut loud = tone(0.9);
-        Level::new(200, 48_000).apply(200, &mut loud);
+        Level::new(200, 48_000).apply(200, 1.0, &mut loud);
         assert!(peak(&loud) <= 0.9701, "{}", peak(&loud));
     }
 }
