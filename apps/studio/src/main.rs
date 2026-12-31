@@ -3,6 +3,7 @@
 mod clip_sound;
 mod clips;
 mod feed;
+mod level;
 mod music_box;
 mod news;
 mod placing;
@@ -96,6 +97,8 @@ struct Bindings {
     next_song: Chord,
     softer: Chord,
     louder: Chord,
+    game_softer: Chord,
+    game_louder: Chord,
     overlay: Chord,
     overlay_place: Chord,
     blur: [(Chord, Part); 5],
@@ -118,6 +121,8 @@ impl Bindings {
             next_song: chord("next_song", &keys.next_song)?,
             softer: chord("softer", &keys.softer)?,
             louder: chord("louder", &keys.louder)?,
+            game_softer: chord("game_softer", &keys.game_softer)?,
+            game_louder: chord("game_louder", &keys.game_louder)?,
             overlay: chord("overlay", &keys.overlay)?,
             overlay_place: chord("overlay_place", &keys.overlay_place)?,
             blur: [
@@ -339,6 +344,18 @@ impl Studio {
     }
 }
 
+impl Studio {
+    fn step_source_volume(&mut self, louder: bool) {
+        let Some(source) = self.selector.source() else {
+            return;
+        };
+        if let Some(volume) = self.sound.volumes.step(&source.name, louder) {
+            let changed = Command::Volume(source.name, volume, Instant::now());
+            self.recorder.send(changed);
+        }
+    }
+}
+
 fn setup(studio: &mut Studio, waker: Waker) {
     studio.news.set_waker(waker.clone());
     let config = studio.config.clone();
@@ -400,7 +417,7 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
         changed |= music_box.poll();
     }
     let meter = Meter {
-        label: describe_sound(&studio.sound),
+        label: describe_sound(studio),
         step: (studio.sound.level() * METER_STEPS).round() as u32,
     };
     if meter != studio.meter {
@@ -544,6 +561,10 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         |studio| studio.deck.step_volume(false)
     } else if is(&studio.keys.louder) {
         |studio| studio.deck.step_volume(true)
+    } else if is(&studio.keys.game_softer) {
+        |studio| studio.step_source_volume(false)
+    } else if is(&studio.keys.game_louder) {
+        |studio| studio.step_source_volume(true)
     } else if is(&studio.keys.overlay) {
         Studio::toggle_overlay
     } else if is(&studio.keys.overlay_place) {
@@ -770,12 +791,28 @@ fn describe_blur(showing: &Showing, keys: &Keys) -> String {
     format!("{now}      {}", hints.join("   "))
 }
 
-fn describe_sound(sound: &Sound) -> String {
-    match sound.input() {
-        None => "No sound input".into(),
-        Some(input) if sound.is_listening() => format!("{} (listening)", input.name),
-        Some(input) => input.name,
-    }
+/// Such as `Switch (listening)   50%      [ ]: volume`.
+fn describe_sound(studio: &Studio) -> String {
+    let (sound, keys) = (&studio.sound, &studio.config.keys);
+    let Some((input, source)) = sound.input().zip(studio.selector.source()) else {
+        return "No sound input".into();
+    };
+    let listening = match sound.is_listening() {
+        true => " (listening)",
+        false => "",
+    };
+    let volume = match sound.volumes.of(&source.name) {
+        0 => "muted".into(),
+        volume => format!("{volume}%"),
+    };
+    let (softer, louder) = (
+        keys.game_softer.to_uppercase(),
+        keys.game_louder.to_uppercase(),
+    );
+    format!(
+        "{}{listening}   {volume}      {softer} {louder}: volume",
+        input.name
+    )
 }
 
 fn describe_progress(progress: &Progress, now: Instant) -> String {

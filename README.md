@@ -64,6 +64,7 @@ touchstone-studio
 | `S` | Take a screenshot |
 | `T` | Set tags |
 | `M` | Listen to the sound input, on or off |
+| `[` / `]` | Volume of the game or microphone: muted, 10, 25, 50, 75, 100, 150 or 200% |
 | `V` | Open the clip viewer |
 | `B` | Choose background music, or turn it off |
 | `-` / `=` | Music volume: 10, 25, 50, 75 or 100% |
@@ -85,6 +86,15 @@ clipping.
 
 A capture device uses its own sound. A webcam uses its own microphone, or your default
 sound input if it has none.
+
+### Balance the sound
+
+`[` and `]` make the source you are on softer or louder. Each source remembers its own
+volume, so set it once for a loud console and once for a quiet one. Over 100% is for sources
+that come in too quiet, and loud moments are held down so they do not distort.
+
+What you hear is what gets saved: the volume is part of your recordings and clips, so **it
+cannot be undone later**. The sound meter shows the result. `-` and `=` change the music.
 
 ### Which devices work
 

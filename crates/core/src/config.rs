@@ -236,6 +236,8 @@ pub struct Keys {
     pub next_song: String,
     pub softer: String,
     pub louder: String,
+    pub game_softer: String,
+    pub game_louder: String,
     pub overlay: String,
     pub overlay_place: String,
     pub blur_top: String,
@@ -259,6 +261,8 @@ impl Default for Keys {
             next_song: "n".into(),
             softer: "-".into(),
             louder: "=".into(),
+            game_softer: "[".into(),
+            game_louder: "]".into(),
             overlay: "p".into(),
             overlay_place: "shift+p".into(),
             blur_top: "shift+5".into(),
@@ -272,7 +276,7 @@ impl Default for Keys {
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 18] {
+    pub fn all(&self) -> [(&'static str, &str); 20] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -285,6 +289,8 @@ impl Keys {
             ("next_song", &self.next_song),
             ("softer", &self.softer),
             ("louder", &self.louder),
+            ("game_softer", &self.game_softer),
+            ("game_louder", &self.game_louder),
             ("overlay", &self.overlay),
             ("overlay_place", &self.overlay_place),
             ("blur_top", &self.blur_top),

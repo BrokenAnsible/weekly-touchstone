@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use touchstone_capture::Source;
 
+use crate::level::{Level, Volumes};
 use crate::news::News;
 use crate::recorder::Tape;
 use crate::selector::Selector;
@@ -34,6 +35,7 @@ pub struct Sound {
     listening: Arc<AtomicBool>,
     /// Set while the viewer plays, so live sound does not talk over it.
     hushed: Arc<AtomicBool>,
+    pub volumes: Volumes,
 }
 
 impl Sound {
@@ -122,6 +124,7 @@ impl Sound {
             return Ok(());
         }
         let mut monitor = None;
+        let mut volume = Level::new(self.volumes.of(&chosen.name), source.rate);
         let mut level: f32 = 0.0;
         let mut last_heard = Instant::now();
         loop {
@@ -142,7 +145,7 @@ impl Sound {
                 }
             }
 
-            let Some(chunk) = chunk else {
+            let Some(mut chunk) = chunk else {
                 self.set_level(0.0);
                 if last_heard.elapsed() > GONE_AFTER {
                     return Err(io::Error::other("the sound input stopped"));
@@ -150,6 +153,10 @@ impl Sound {
                 continue;
             };
             last_heard = Instant::now();
+            volume.apply(
+                self.volumes.of(&chosen.name),
+                Arc::make_mut(&mut chunk.samples),
+            );
             if let Some(monitor) = &monitor {
                 monitor.play(&chunk.samples);
             }

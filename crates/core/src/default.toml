@@ -68,8 +68,12 @@ tags = "t"
 music = "b"
 music_mode = "shift+b"
 next_song = "n"
+# Of the music
 softer = "-"
 louder = "="
+# Of the game or microphone. Each source remembers its own.
+game_softer = "["
+game_louder = "]"
 overlay = "p"
 overlay_place = "shift+p"
 blur_top = "shift+5"

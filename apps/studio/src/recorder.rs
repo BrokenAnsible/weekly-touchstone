@@ -49,6 +49,8 @@ pub enum Command {
     /// An overlay was put on (`shown`) or left somewhere (`placed`) at this moment.
     Overlay(&'static str, OverlayShowing, Instant),
     OverlayHidden(Instant),
+    /// The source with this name got another volume at this moment.
+    Volume(String, u8, Instant),
     /// Whatever changed about a clip.
     Edit {
         recording: String,
@@ -247,6 +249,7 @@ impl Worker {
         let encoder = choose_encoder(config.recording.encoder)?;
         recover(&log, &news)?;
         feed.overlay.remember(overlay_places(&log)?);
+        sound.volumes.remember(source_volumes(&log)?);
         let details = json!({ "version": env!("CARGO_PKG_VERSION") });
         let activity = Activity::open(&log, &new_id(), &details)?;
         let clip_exports = clips::start(log_path, encoder.clone(), news.clone());
@@ -294,6 +297,9 @@ impl Worker {
                 self.note(&format!("overlay.{what}"), overlay_details(&showing), at)
             }
             Command::OverlayHidden(at) => self.note("overlay.hidden", json!({}), at),
+            Command::Volume(source, volume, at) => {
+                self.note("source.volume", volume_details(&source, volume), at)
+            }
             Command::Edit {
                 recording,
                 number,
@@ -475,6 +481,14 @@ impl Worker {
             details["at_ms"] = 0.into();
             session.note(&self.log, "overlay.shown", details)?;
         }
+        if let Some(source) = self.selector.source()
+            && let Some(session) = &mut self.session
+        {
+            let volume = self.sound.volumes.of(&source.name);
+            let mut details = volume_details(&source.name, volume);
+            details["at_ms"] = 0.into();
+            session.note(&self.log, "source.volume", details)?;
+        }
         self.feed.tape.insert(Rolling {
             recording,
             sound_rate,
@@ -631,6 +645,20 @@ fn overlay_places(log: &EventLog) -> Result<HashMap<String, Placement>, Box<dyn 
         Some((name, place))
     });
     Ok(places.collect())
+}
+
+fn volume_details(source: &str, volume: u8) -> Value {
+    json!({ "source": source, "volume": volume })
+}
+
+/// The volume each source was last given.
+fn source_volumes(log: &EventLog) -> Result<HashMap<String, u8>, Box<dyn Error>> {
+    let events = log.of_type("source.volume")?;
+    let volumes = events.into_iter().filter_map(|event| {
+        let source = event.payload["source"].as_str()?.to_string();
+        Some((source, event.payload["volume"].as_u64()?.try_into().ok()?))
+    });
+    Ok(volumes.collect())
 }
 
 fn cover_details(showing: &Showing) -> Value {
