@@ -6,7 +6,8 @@ mod sound;
 
 pub use decoder::{Decoder, samples};
 pub use sound::{
-    Part, SoundArgs, SoundPlan, audio_tracks, music_gain, song_decoder, song_length_ms,
+    Part, SoundArgs, SoundPlan, audio_tracks, intro_decoder, music_gain, song_decoder,
+    song_length_ms,
 };
 
 use std::fs;
@@ -221,6 +222,22 @@ pub fn video_duration_ms(path: &Path) -> io::Result<i64> {
     let text = String::from_utf8_lossy(&output.stdout);
     let end = text.lines().filter_map(packet_end).max_by(f64::total_cmp);
     end.map(|seconds| (seconds * 1000.0).round() as i64)
+        .ok_or_else(|| io::Error::other(format!("no video in {}", path.display())))
+}
+
+/// How many pictures per second a video has.
+pub fn video_fps(path: &Path) -> io::Result<f64> {
+    let output = Command::new(tool("ffprobe"))
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-show_entries", "stream=avg_frame_rate"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let rate = text.trim().split_once('/').and_then(|(count, seconds)| {
+        Some(count.parse::<f64>().ok()? / seconds.parse::<f64>().ok()?)
+    });
+    rate.filter(|rate| rate.is_finite() && *rate > 0.0)
         .ok_or_else(|| io::Error::other(format!("no video in {}", path.display())))
 }
 

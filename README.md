@@ -191,7 +191,7 @@ the folder in `~/Pictures/weekly-touchstone/characters`:
 
 ```
 characters/
-  Elf/
+  Robin/
     idle.webm         how it looks when nothing is going on
     talk.webm         the same, while you talk
     smile.webm        another mood
@@ -224,6 +224,14 @@ while the music fades into the game's sound.
 - Everything in `~/Music/weekly-touchstone/green-room` plays, one after another, and then again.
   New songs join in by themselves. `E` changes the order with `Shift+J` and `Shift+K`, and
   `Space` skips a song without deleting it. Without any songs, you hear the video.
+- If your video opens with something people should hear, let the songs start later: `.` and `,`
+  move their start by a second. Until then the video's own sound plays. This is remembered for
+  each video.
+- Or a video can have an intro that plays once, with its own sound, before the video starts to
+  loop. Give it the same name with `-intro` at the end: `show-intro.mp4` for `show.mp4`. Your
+  songs start when it fades into the video. If you press `R` in the Green Room, the intro starts
+  again so that your recording has all of it. After a break in the middle of a recording it is
+  skipped.
 - The music you play during games waits, and carries on when the curtain goes up.
 - Your microphone is off in there. Your character stays on screen if you put it on.
 

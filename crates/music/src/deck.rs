@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use touchstone_capture::Monitor;
 use touchstone_core::MusicMode;
-use touchstone_media::{Decoder, music_gain, samples, song_decoder};
+use touchstone_media::{Decoder, intro_decoder, music_gain, samples, song_decoder};
 
 use crate::{next_song, songs, step_volume};
 
@@ -46,6 +46,7 @@ pub struct Playing {
 
 enum Command {
     Play(PathBuf),
+    PlayIntro(PathBuf, f64),
     Stop,
     Next,
     Step { louder: bool },
@@ -103,6 +104,12 @@ impl Deck {
         self.send(Command::Play(song));
     }
 
+    /// Plays the first seconds of a video's sound, just as loud as it is, and then the
+    /// playlist from the top.
+    pub fn play_intro(&self, video: PathBuf, seconds: f64) {
+        self.send(Command::PlayIntro(video, seconds));
+    }
+
     pub fn stop(&self) {
         self.send(Command::Stop);
     }
@@ -149,6 +156,8 @@ struct Reel {
     song: PathBuf,
     decoder: Decoder<Vec<f32>>,
     started: bool,
+    /// Its volume is not for us to change.
+    is_intro: bool,
 }
 
 struct Player<H, W> {
@@ -182,7 +191,18 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::Play(song) => self.open(song),
+            Command::Play(song) => self.open(song, None),
+            Command::PlayIntro(video, seconds) => {
+                // Judging how loud a song is takes a moment, so do that ahead of time.
+                if let Some(first) = self
+                    .list
+                    .as_ref()
+                    .and_then(|list| list().into_iter().next())
+                {
+                    thread::spawn(move || drop(song_decoder(&first)));
+                }
+                self.open(video, Some(seconds));
+            }
             Command::Stop => self.stop(),
             Command::Next => {
                 let mode = match self.state.lock().unwrap().mode {
@@ -217,10 +237,13 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
         }
     }
 
-    fn open(&mut self, song: PathBuf) {
+    fn open(&mut self, song: PathBuf, intro: Option<f64>) {
         self.reel = None;
-        let decoder = song_decoder(&song)
-            .and_then(|command| Decoder::start(command, PIECE_BYTES, 50, samples));
+        let command = match intro {
+            Some(seconds) => Ok(intro_decoder(&song, seconds)),
+            None => song_decoder(&song),
+        };
+        let decoder = command.and_then(|command| Decoder::start(command, PIECE_BYTES, 50, samples));
         match decoder {
             Ok(decoder) => {
                 self.state.lock().unwrap().song = Some(song.clone());
@@ -228,6 +251,7 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
                     song,
                     decoder,
                     started: false,
+                    is_intro: intro.is_some(),
                 });
             }
             Err(error) => {
@@ -258,7 +282,7 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
         };
         let next = next_song(mode, &found, &reel.song, fastrand_below);
         match next {
-            Some(song) => self.open(song),
+            Some(song) => self.open(song, None),
             None => self.stop(),
         }
     }
@@ -300,7 +324,10 @@ impl<H: Fn(Heard<'_>), W: Fn(Happened, Instant)> Player<H, W> {
                 let song = reel.song.clone();
                 (self.happened)(Happened::Started { song, volume }, self.next_due);
             }
-            let gain = music_gain(volume);
+            let gain = match reel.is_intro {
+                true => 1.0,
+                false => music_gain(volume),
+            };
             if share < 1.0 {
                 piece.iter_mut().for_each(|sample| *sample *= share);
             }
@@ -459,5 +486,53 @@ mod tests {
         );
         let ratio = pieces[before + 20] / pieces[before - 20];
         assert!((ratio - 0.25).abs() < 0.05, "{ratio}");
+    }
+
+    #[test]
+    fn an_intro_leads_into_the_playlist() {
+        let make = |name: &str, pitch: u32| {
+            let file = format!("touchstone-intro-{}-{name}.wav", std::process::id());
+            let path = std::env::temp_dir().join(file);
+            let mut make = ffmpeg();
+            make.stdin(Stdio::null())
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!("sine=frequency={pitch}:duration=3"))
+                .arg(&path);
+            Running::start(&mut make).unwrap().wait().unwrap();
+            path
+        };
+        let (intro, song) = (make("a", 300), make("b", 600));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let gains = Arc::new(Mutex::new(Vec::new()));
+        let (log, played) = (events.clone(), gains.clone());
+        let deck = Deck::new(
+            None,
+            MusicMode::Playlist,
+            25,
+            move |heard| played.lock().unwrap().push(heard.gain),
+            move |what, at| {
+                if let Happened::Started { song, .. } = what {
+                    log.lock().unwrap().push((song, at));
+                }
+            },
+        );
+        let only = song.clone();
+        deck.use_list(move || vec![only.clone()]);
+        deck.play_intro(intro.clone(), 1.0);
+        thread::sleep(Duration::from_millis(2200));
+        deck.stop();
+        thread::sleep(Duration::from_millis(50));
+        std::fs::remove_file(&intro).unwrap();
+        std::fs::remove_file(&song).unwrap();
+        let events = events.lock().unwrap();
+        assert_eq!((&events[0].0, &events[1].0), (&intro, &song));
+        let after = events[1].1.duration_since(events[0].1).as_millis();
+        assert!((950..1300).contains(&after), "{after} ms");
+        let gains = gains.lock().unwrap();
+        assert_eq!(
+            gains[..100].iter().filter(|gain| **gain == 1.0).count(),
+            100
+        );
+        assert_eq!(gains.last(), Some(&music_gain(25)));
     }
 }

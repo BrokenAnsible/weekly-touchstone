@@ -152,6 +152,27 @@ pub fn song_decoder(song: &Path) -> io::Result<Command> {
     Ok(command)
 }
 
+/// An FFmpeg that writes the first seconds of a video's sound as 48 kHz stereo samples, just
+/// as loud as it is, or silence if it has none. The last bit fades out.
+pub fn intro_decoder(video: &Path, seconds: f64) -> Command {
+    let fade = 0.4_f64.min(seconds / 4.0);
+    let mut command = ffmpeg();
+    match audio_tracks(video).unwrap_or(0) {
+        0 => command.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]),
+        _ => command.arg("-i").arg(video),
+    };
+    command
+        .stdin(Stdio::null())
+        .args(["-map", "0:a:0", "-af"])
+        .arg(format!(
+            "aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={seconds:.3},\
+             afade=t=out:st={:.3}:d={fade:.3}",
+            seconds - fade
+        ))
+        .args(["-f", "f32le", "-"]);
+    command
+}
+
 /// How far to turn a song up or down, in decibels. Remembered, since it takes a moment.
 fn song_level_db(song: &Path) -> io::Result<f64> {
     static KNOWN: LazyLock<Mutex<HashMap<PathBuf, f64>>> = LazyLock::new(Mutex::default);

@@ -1,5 +1,6 @@
 //! The Green Room's own music: which songs, in which order.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +22,12 @@ struct State {
     order: Vec<PathBuf>,
     /// In the folder, but not wanted now.
     skipped: Vec<PathBuf>,
+    /// How many seconds of each video come before the songs.
+    starts: HashMap<PathBuf, u32>,
 }
+
+/// Longer than any opening.
+const LATEST_START: u32 = 600;
 
 impl Playlist {
     pub fn set_folder(&self, folder: Option<PathBuf>) {
@@ -31,6 +37,16 @@ impl Playlist {
     pub fn set(&self, order: Vec<PathBuf>, skipped: Vec<PathBuf>) {
         let mut state = self.0.lock().unwrap();
         (state.order, state.skipped) = (order, skipped);
+    }
+
+    pub fn start_after(&self, video: &Path) -> u32 {
+        let state = self.0.lock().unwrap();
+        state.starts.get(video).copied().unwrap_or(0)
+    }
+
+    pub fn set_start(&self, video: &Path, seconds: u32) {
+        let mut state = self.0.lock().unwrap();
+        state.starts.insert(video.into(), seconds.min(LATEST_START));
     }
 
     /// Everything in the folder, by name.

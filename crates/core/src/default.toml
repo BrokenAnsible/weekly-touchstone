@@ -95,6 +95,8 @@ voice_louder = "shift+]"
 # In the Green Room
 playlist = "e"
 green_room_video = "shift+e"
+songs_earlier = ","
+songs_later = "."
 overlay = "p"
 overlay_place = "shift+p"
 blur_top = "shift+5"

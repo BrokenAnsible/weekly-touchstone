@@ -267,6 +267,8 @@ pub struct Keys {
     pub voice_louder: String,
     pub playlist: String,
     pub green_room_video: String,
+    pub songs_earlier: String,
+    pub songs_later: String,
     pub overlay: String,
     pub overlay_place: String,
     pub blur_top: String,
@@ -296,6 +298,8 @@ impl Default for Keys {
             voice_louder: "shift+]".into(),
             playlist: "e".into(),
             green_room_video: "shift+e".into(),
+            songs_earlier: ",".into(),
+            songs_later: ".".into(),
             overlay: "p".into(),
             overlay_place: "shift+p".into(),
             blur_top: "shift+5".into(),
@@ -309,7 +313,7 @@ impl Default for Keys {
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 24] {
+    pub fn all(&self) -> [(&'static str, &str); 26] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -328,6 +332,8 @@ impl Keys {
             ("voice_louder", &self.voice_louder),
             ("playlist", &self.playlist),
             ("green_room_video", &self.green_room_video),
+            ("songs_earlier", &self.songs_earlier),
+            ("songs_later", &self.songs_later),
             ("overlay", &self.overlay),
             ("overlay_place", &self.overlay_place),
             ("blur_top", &self.blur_top),

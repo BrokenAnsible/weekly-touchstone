@@ -49,8 +49,8 @@ pub enum Command {
     Playlist(Happened, Instant),
     /// The Green Room plays these songs, in this order, and skips those.
     PlaylistChanged(Vec<PathBuf>, Vec<PathBuf>),
-    /// This is what the Green Room shows from now on.
-    CurtainVideo(PathBuf),
+    /// The Green Room shows this from now on, and its songs start after this many seconds.
+    GreenRoom(PathBuf, u32),
     /// The curtain went down or up at this moment.
     Curtain(bool, Instant),
     /// Something was covered or uncovered at this moment.
@@ -281,10 +281,16 @@ impl Worker {
             };
             feed.playlist.set(paths("songs"), paths("skipped"));
         }
-        if let Some(chosen) = log.of_type("curtain.chosen")?.pop() {
-            let video = chosen.payload["video"].as_str().map(PathBuf::from);
-            feed.curtain
-                .set_video(video.filter(|video| video.is_file()));
+        // The newest one says what the room shows, and all of them how each video starts.
+        for changed in log.of_type("green_room.changed")? {
+            let Some(video) = changed.payload["video"].as_str().map(PathBuf::from) else {
+                continue;
+            };
+            let seconds = changed.payload["songs_after"].as_u64().unwrap_or(0);
+            feed.playlist.set_start(&video, seconds as u32);
+            if video.is_file() {
+                feed.curtain.set_video(Some(video));
+            }
         }
         let details = json!({ "version": env!("CARGO_PKG_VERSION") });
         let activity = Activity::open(&log, &new_id(), &details)?;
@@ -333,9 +339,10 @@ impl Worker {
                     .note(&self.log, "playlist.changed", &details)?;
                 Ok(())
             }
-            Command::CurtainVideo(video) => {
-                let details = json!({ "video": video.to_string_lossy() });
-                self.activity.note(&self.log, "curtain.chosen", &details)?;
+            Command::GreenRoom(video, songs_after) => {
+                let details = json!({ "video": video, "songs_after": songs_after });
+                self.activity
+                    .note(&self.log, "green_room.changed", &details)?;
                 Ok(())
             }
             Command::Curtain(down, at) => {

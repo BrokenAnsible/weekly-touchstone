@@ -20,7 +20,8 @@ mod voice;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use feed::{Feed, Status};
 use music_box::{Choice, MusicBox};
@@ -37,7 +38,7 @@ use touchstone_capture::{Source, sources};
 use touchstone_character::{Actor, characters};
 use touchstone_core::{Config, Keys, MusicMode};
 use touchstone_cover::{Cover, Part, Showing};
-use touchstone_curtain::videos;
+use touchstone_curtain::{intro_of, intro_seconds, videos};
 use touchstone_library::Kind;
 use touchstone_media::audio_tracks;
 use touchstone_music::{Deck, Playing, title};
@@ -66,6 +67,8 @@ struct Studio {
     /// The device that was on last, which is what the curtain hangs in front of.
     last_device: usize,
     was_down: bool,
+    /// The intro waits for a recording to begin, and since when it has been ready.
+    record_with_intro: Option<Option<Instant>>,
     playlist_box: Option<PlaylistBox>,
     video_box: Option<PictureBox>,
     recorder: Recorder,
@@ -94,6 +97,7 @@ struct Studio {
     tags: Vec<String>,
     music: Playing,
     green_music: Playing,
+    songs_after: u32,
     blur: Showing,
     overlay: Option<OverlayShowing>,
     message: Option<Message>,
@@ -125,6 +129,8 @@ struct Bindings {
     voice_louder: Chord,
     playlist: Chord,
     green_room_video: Chord,
+    songs_earlier: Chord,
+    songs_later: Chord,
     overlay: Chord,
     overlay_place: Chord,
     blur: [(Chord, Part); 5],
@@ -153,6 +159,8 @@ impl Bindings {
             voice_louder: chord("voice_louder", &keys.voice_louder)?,
             playlist: chord("playlist", &keys.playlist)?,
             green_room_video: chord("green_room_video", &keys.green_room_video)?,
+            songs_earlier: chord("songs_earlier", &keys.songs_earlier)?,
+            songs_later: chord("songs_later", &keys.songs_later)?,
             overlay: chord("overlay", &keys.overlay)?,
             overlay_place: chord("overlay_place", &keys.overlay_place)?,
             blur: [
@@ -212,7 +220,11 @@ impl Studio {
             move |happened, at| writer.send(Command::Playlist(happened, at)),
         );
         let curtain = feed.curtain.clone();
-        green_deck.follow(move || curtain.level());
+        // The sound of an intro waits for its picture.
+        green_deck.follow(move || match curtain.has_begun() {
+            true => curtain.level(),
+            false => 0.0,
+        });
         let (curtain, playlist) = (feed.curtain.clone(), feed.playlist.clone());
         green_deck.use_list(move || green_songs(&playlist.songs(), curtain.video()));
         Ok(Self {
@@ -225,9 +237,11 @@ impl Studio {
             music: deck.playing(),
             deck,
             green_music: green_deck.playing(),
+            songs_after: 0,
             green_deck,
             last_device: 0,
             was_down: false,
+            record_with_intro: None,
             playlist_box: None,
             video_box: None,
             sound: Sound::default(),
@@ -343,13 +357,88 @@ impl Studio {
             }
             self.feed.curtain.set_video(first);
         }
+        // Coming back from a break needs no welcome.
+        let is_break = self.recorder.progress().is_some();
+        let is_new = !self.in_green_room() && self.feed.curtain.level() == 0.0;
+        let with_intro = is_new && self.begin_green_room(!is_break);
         if self.in_dressing_room() {
             self.recorder.send(Command::Choose(device.number));
             self.feed.curtain.lower(true);
         } else {
             self.feed.curtain.lower(false);
         }
-        self.play_green_music();
+        if !with_intro {
+            self.play_green_music();
+        }
+    }
+
+    /// Starts the video, with its intro if it has one. Returns whether it does.
+    fn begin_green_room(&self, with_intro: bool) -> bool {
+        let video = self.feed.curtain.video().filter(|_| with_intro);
+        let intro = video
+            .as_deref()
+            .and_then(|video| Some((intro_of(video)?, video)));
+        self.feed
+            .curtain
+            .begin(intro.as_ref().map(|(intro, _)| intro.clone()));
+        let (opening, seconds) = match (intro, self.opening()) {
+            // The songs start when it fades into the video.
+            (Some((intro, video)), _) => {
+                let seconds = intro_seconds(&intro, video);
+                (intro, seconds)
+            }
+            (None, Some(opening)) if with_intro => opening,
+            _ => return false,
+        };
+        self.green_deck.play_intro(opening, seconds);
+        true
+    }
+
+    /// The video itself, if its beginning should be heard before the songs, and for how long.
+    fn opening(&self) -> Option<(PathBuf, f64)> {
+        let has_songs = || !self.feed.playlist.songs().is_empty();
+        let video = self.feed.curtain.video()?;
+        let seconds = f64::from(self.feed.playlist.start_after(&video));
+        (seconds > 0.0 && intro_of(&video).is_none() && has_songs()).then_some((video, seconds))
+    }
+
+    /// Lets the songs start a second earlier or later, from the next time on.
+    fn move_songs(&mut self, later: bool) {
+        let Some(video) = self.feed.curtain.video() else {
+            return;
+        };
+        if intro_of(&video).is_some() {
+            self.news
+                .say("This video has an intro. The songs start when it ends");
+            return;
+        }
+        let playlist = &self.feed.playlist;
+        let before = playlist.start_after(&video);
+        playlist.set_start(
+            &video,
+            match later {
+                true => before + 1,
+                false => before.saturating_sub(1),
+            },
+        );
+        let after = playlist.start_after(&video);
+        if after != before {
+            self.recorder.send(Command::GreenRoom(video, after));
+        }
+    }
+
+    /// Viewers should see the intro from its beginning, so it starts again.
+    fn record_with_intro(&mut self) -> bool {
+        let video = self.feed.curtain.video();
+        let has_intro = video.is_some_and(|video| intro_of(&video).is_some());
+        let has_intro = has_intro || self.opening().is_some();
+        let can = self.in_green_room() && has_intro && self.recorder.progress().is_none();
+        if can && self.record_with_intro.is_none() {
+            self.begin_green_room(true);
+            self.feed.curtain.hold();
+            self.record_with_intro = Some(None);
+        }
+        can
     }
 
     /// Starts from the top, unless it is playing.
@@ -357,12 +446,20 @@ impl Studio {
         let songs = green_songs(&self.feed.playlist.songs(), self.feed.curtain.video());
         let playing = self.green_deck.playing().song;
         match songs.first() {
+            _ if self.is_intro(playing.as_deref()) => {}
             Some(first) if playing.is_none_or(|song| !songs.contains(&song)) => {
                 self.green_deck.play(first.clone());
             }
             Some(_) => {}
             None => self.green_deck.stop(),
         }
+    }
+
+    /// Whether this is the sound of the intro, or the silence while it plays.
+    fn is_intro(&self, playing: Option<&Path>) -> bool {
+        let intro = self.feed.curtain.video().and_then(|video| intro_of(&video));
+        let opening = self.opening().map(|(video, _)| video);
+        playing.is_some_and(|playing| intro.or(opening).as_deref() == Some(playing))
     }
 
     fn say_not_green(&self) {
@@ -426,8 +523,10 @@ impl Studio {
             Picked::Cancelled => {}
             Picked::Picture(video) => {
                 self.feed.curtain.set_video(Some(video.clone()));
-                self.recorder.send(Command::CurtainVideo(video));
-                if self.in_green_room() {
+                let songs_after = self.feed.playlist.start_after(&video);
+                self.recorder.send(Command::GreenRoom(video, songs_after));
+                let is_recording = self.recorder.progress().is_some();
+                if self.in_green_room() && !self.begin_green_room(!is_recording) {
                     self.play_green_music();
                 }
             }
@@ -757,6 +856,33 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
         changed = true;
     }
     let down = studio.in_green_room();
+    if let Some(begun) = &mut studio.record_with_intro {
+        match begun {
+            _ if !down => {
+                studio.record_with_intro = None;
+                studio.feed.curtain.go_on();
+            }
+            // By now the first picture has reached the feed, which is where recordings start.
+            None if studio.feed.curtain.is_ready() => {
+                *begun = Some(Instant::now());
+                let at = Instant::now() + Duration::from_millis(100);
+                let recorder = studio.recorder.clone();
+                thread::spawn(move || {
+                    thread::sleep(at.saturating_duration_since(Instant::now()));
+                    recorder.send(Command::ToggleRecording(Instant::now()));
+                });
+            }
+            // If it cannot record, the show goes on without it.
+            Some(begun)
+                if studio.recorder.progress().is_some()
+                    || begun.elapsed() > Duration::from_secs(3) =>
+            {
+                studio.record_with_intro = None;
+                studio.feed.curtain.go_on();
+            }
+            _ => {}
+        }
+    }
     if down != studio.was_down {
         studio.was_down = down;
         studio.recorder.send(Command::Curtain(down, Instant::now()));
@@ -764,6 +890,12 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     }
     if !down && studio.feed.curtain.level() == 0.0 && studio.green_deck.playing().song.is_some() {
         studio.green_deck.stop();
+    }
+    let video = studio.feed.curtain.video().filter(|_| down);
+    let songs_after = video.map_or(0, |video| studio.feed.playlist.start_after(&video));
+    if songs_after != studio.songs_after {
+        studio.songs_after = songs_after;
+        changed = true;
     }
     let green_music = studio.green_deck.playing();
     if green_music != studio.green_music {
@@ -968,6 +1100,12 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let green = studio.in_green_room();
+    let later = is(&studio.keys.songs_later);
+    if green && (later || is(&studio.keys.songs_earlier)) {
+        // Holding it down goes on.
+        studio.move_songs(later);
+        return true;
+    }
     let action: fn(&mut Studio) = if green && is(&studio.keys.music) || is(&studio.keys.playlist) {
         |studio| match studio.in_green_room() {
             true => studio.edit_playlist(),
@@ -992,9 +1130,11 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     } else if is(&studio.keys.record) {
         |studio| {
-            studio
-                .recorder
-                .send(Command::ToggleRecording(Instant::now()))
+            if !studio.record_with_intro() {
+                studio
+                    .recorder
+                    .send(Command::ToggleRecording(Instant::now()));
+            }
         }
     } else if is(&studio.keys.clip) {
         |studio| studio.recorder.send(Command::ToggleClip(Instant::now()))
@@ -1206,8 +1346,19 @@ fn green_section(studio: &Studio) -> El {
     let video = studio.feed.curtain.video();
     let video = video.map_or("no video".into(), |video| touchstone_overlay::name(&video));
     let songs = studio.feed.playlist.songs();
+    let start = match studio.feed.curtain.video() {
+        Some(video) if intro_of(&video).is_some() => "songs start after the intro".into(),
+        Some(_) => format!(
+            "songs start after {} s      {} {}: change",
+            studio.songs_after, keys.songs_earlier, keys.songs_later
+        ),
+        None => String::new(),
+    };
     let playing = &studio.green_music;
     let song = match (&playing.song, songs.is_empty()) {
+        (song, _) if studio.is_intro(song.as_deref()) => {
+            "The video's own sound, then your songs".into()
+        }
         (Some(_), true) => "No songs, so you hear the video".into(),
         (None, true) => "No songs yet".into(),
         (None, false) => "Playlist".into(),
@@ -1229,7 +1380,7 @@ fn green_section(studio: &Studio) -> El {
         .fill(green_color().alpha(0.12))
         .child(line(
             format!(
-                "GREEN ROOM   showing {video}      {}: change      your microphone is off",
+                "GREEN ROOM   {video}      {}: change      {start}      your microphone is off",
                 key(&keys.green_room_video)
             ),
             green_color(),
@@ -1320,7 +1471,7 @@ fn describe_room_keys(keys: &Keys) -> String {
     )
 }
 
-/// Such as `Elf: smile      1 idle   2 smile`.
+/// Such as `Robin: smile      1 idle   2 smile`.
 fn describe_moods(actor: &Actor) -> String {
     let names: Vec<_> = actor.moods().collect();
     let now = names.get(actor.mood()).copied().unwrap_or_default();
