@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use image::RgbaImage;
 use touchstone_media::{Decoder, ffmpeg, video_duration_ms, video_fps};
 
+use crate::commercial::{Air, Break, Plan};
 use crate::mix;
 
 /// More pictures per second than this only make work.
@@ -20,9 +21,9 @@ pub const INTRO_BLEND: f64 = 1.0;
 const AHEAD: usize = 4;
 /// Being further behind than this is not made up for.
 const TOO_LATE: Duration = Duration::from_secs(2);
-const TOO_LONG: Duration = Duration::from_secs(5);
+pub const TOO_LONG: Duration = Duration::from_secs(5);
 
-type Pictures = Decoder<Vec<u8>>;
+pub type Pictures = Decoder<Vec<u8>>;
 /// How many pictures something has, and how many of them are blended into what follows.
 type Length = (usize, usize);
 
@@ -40,6 +41,9 @@ pub struct Reel {
     /// How many pictures of it were shown.
     shown: usize,
     following: Option<Pictures>,
+    /// Something that does not move stays here, for when a commercial fades over it.
+    still: Option<RgbaImage>,
+    commercials: Break,
     /// When the last picture was due, or `None` until the first one after a start.
     due: Option<Instant>,
 }
@@ -83,6 +87,8 @@ impl Reel {
             playing: start(first, size, fps, shown),
             shown,
             following: None,
+            still: None,
+            commercials: Break::default(),
             due: None,
         }
     }
@@ -99,44 +105,66 @@ impl Reel {
         }
     }
 
+    /// Goes on with the commercials where another one was.
+    pub fn take_over(&mut self, other: Self) {
+        self.commercials = other.commercials.moved();
+    }
+
+    pub fn air(&self) -> Air {
+        self.commercials.air(self.fps)
+    }
+
     /// Goes on after a pause without making up for it.
     pub fn resume(&mut self) {
         self.due = self.due.map(|_| Instant::now());
     }
 
     /// The next picture, when it is time for it. `None` if the last one should stay.
-    pub fn next(&mut self) -> Option<RgbaImage> {
+    pub fn next(&mut self, plan: &Plan) -> Option<RgbaImage> {
         let step = Duration::from_secs(1) / self.fps as u32;
         let due = self.due.map(|due| due + step);
         let late = due.map(|due| Instant::now().saturating_duration_since(due));
         let (Some(due), Some(late)) = (due, late.filter(|late| *late <= TOO_LATE)) else {
             // The first one, or something like the computer sleeping came between. Time
             // starts when it is there, since opening a video takes a moment.
-            let picture = self.advance();
+            let picture = self.advance(plan);
             self.due = Some(Instant::now());
             return picture;
         };
         self.due = Some(due);
         thread::sleep(due.saturating_duration_since(Instant::now()));
         // Leave some out, so that the picture stays with its sound.
-        let mut picture = self.advance();
+        let mut picture = self.advance(plan);
         for _ in 0..late.as_nanos() / step.as_nanos() {
             self.due = self.due.map(|due| due + step);
-            picture = self.advance().or(picture);
+            picture = self.advance(plan).or(picture);
         }
         picture
     }
 
-    fn advance(&mut self) -> Option<RgbaImage> {
-        let Some(playing) = &self.playing else {
-            thread::sleep(Duration::from_millis(100));
-            return None;
-        };
+    fn advance(&mut self, plan: &Plan) -> Option<RgbaImage> {
+        if self.is_intro {
+            return self.go_round();
+        }
+        let mut commercials = std::mem::take(&mut self.commercials);
+        let (size, fps) = (self.size, self.fps);
+        let picture = commercials.over(plan, size, fps, |needed| {
+            let next = self.go_round();
+            next.or_else(|| self.still.clone().filter(|_| needed))
+        });
+        self.commercials = commercials;
+        picture
+    }
+
+    /// The next picture of the video itself.
+    fn go_round(&mut self) -> Option<RgbaImage> {
+        let playing = self.playing.as_ref()?;
         let picture = playing.items.recv_timeout(TOO_LONG).ok();
         let Some((count, overlap)) = self.length else {
             // A still picture. Once it was shown there is nothing more to do.
             self.playing = None;
-            return picture.and_then(|picture| self.framed(picture));
+            self.still = picture.and_then(|picture| self.framed(picture));
+            return self.still.clone();
         };
         self.shown += 1;
         // Opening a video takes a moment, so start a second before it is needed.
@@ -174,7 +202,12 @@ impl Reel {
     }
 }
 
-fn start(video: &Path, (width, height): (u32, u32), fps: usize, skip: usize) -> Option<Pictures> {
+pub fn start(
+    video: &Path,
+    (width, height): (u32, u32),
+    fps: usize,
+    skip: usize,
+) -> Option<Pictures> {
     let mut command = ffmpeg();
     if skip > 0 {
         command.args(["-ss", &format!("{:.3}", skip as f64 / fps as f64)]);
@@ -220,7 +253,7 @@ mod tests {
         let mut reel = Reel::open(&video, None, (64, 36), 0, 0);
         let begin = Instant::now();
         let shades: Vec<i32> = (0..150)
-            .filter_map(|_| reel.next())
+            .filter_map(|_| reel.next(&Plan::default()))
             .map(|picture| i32::from(picture.get_pixel(30, 18).0[0]))
             .collect();
         let took = begin.elapsed().as_secs_f32();
@@ -240,7 +273,7 @@ mod tests {
         let video = make("blue.mp4", "color=blue:s=64x36:r=24:d=2", &H264);
         let mut reel = Reel::open(&video, Some(&intro), (64, 36), 0, 0);
         let seen: Vec<[u8; 4]> = (0..130)
-            .filter_map(|_| reel.next())
+            .filter_map(|_| reel.next(&Plan::default()))
             .map(|picture| picture.get_pixel(30, 18).0)
             .collect();
         let late = Reel::open(&video, Some(&intro), (64, 36), 30, 0).shown_of_intro();
@@ -267,7 +300,7 @@ mod tests {
         let begin = Instant::now();
         let mut pictures = 0;
         while begin.elapsed() < Duration::from_secs(2) {
-            pictures += usize::from(reel.next().is_some());
+            pictures += usize::from(reel.next(&Plan::default()).is_some());
             // Far too slow for 24 pictures per second.
             thread::sleep(Duration::from_millis(90));
         }
@@ -280,12 +313,93 @@ mod tests {
     fn a_picture_is_shown_once_and_stays() {
         let picture = make("still.png", "color=red:s=32x32", &["-frames:v", "1"]);
         let mut reel = Reel::open(&picture, None, (64, 36), 0, 0);
-        let first = reel.next().unwrap();
-        let second = reel.next();
+        let first = reel.next(&Plan::default()).unwrap();
+        let second = reel.next(&Plan::default());
         std::fs::remove_file(&picture).unwrap();
         // With black on both sides, since it has another shape.
         assert_eq!(first.get_pixel(2, 18).0[0], 0);
         assert!(first.get_pixel(32, 18).0[0] > 240);
         assert!(second.is_none());
+    }
+
+    #[test]
+    fn a_commercial_comes_over_the_loop_which_waits_for_it() {
+        let video = make("under.mp4", "color=blue:s=64x36:r=24:d=2", &H264);
+        let ad = make("ad.mp4", "color=red:s=64x36:r=24:d=3", &H264);
+        let plan = Plan {
+            videos: vec!["/nowhere.mp4".into(), ad.clone()],
+            every: Duration::from_secs(4),
+            ..Plan::default()
+        };
+        for is_still in [false, true] {
+            let still = make("under.png", "color=blue:s=64x36:d=1", &["-frames:v", "1"]);
+            let under = if is_still { &still } else { &video };
+            let mut reel = Reel::open(under, None, (64, 36), 0, 0);
+            let mut seen = Vec::new();
+            let mut last = [0; 4];
+            let mut on = 0;
+            for _ in 0..8 * reel.fps {
+                if let Some(picture) = reel.next(&plan) {
+                    last = picture.get_pixel(30, 18).0;
+                }
+                seen.push(last);
+                on += usize::from(reel.air().video.is_some());
+            }
+            let fps = reel.fps;
+            let near = |n: usize, wanted: usize| n.abs_diff(wanted) <= 4;
+            // Four seconds of blue, then red with a fade at both ends, then blue again.
+            let blue = seen.iter().take_while(|color| color[0] < 5).count();
+            let red = seen.iter().filter(|color| color[0] > 240).count();
+            assert!(near(blue, 4 * fps), "{is_still}: {blue}");
+            assert!(near(on, 3 * fps), "{is_still}: {on}");
+            assert!((fps - 4..2 * fps).contains(&red), "{is_still}: {red}");
+            assert!(
+                seen[seen.len() - 5..]
+                    .iter()
+                    .all(|c| c[0] < 5 && c[2] > 200)
+            );
+            let steps = seen.windows(2).map(|pair| pair[0][0].abs_diff(pair[1][0]));
+            assert!(steps.max().unwrap() < 40);
+            std::fs::remove_file(&still).unwrap();
+        }
+        std::fs::remove_file(&ad).unwrap();
+        std::fs::remove_file(&video).unwrap();
+    }
+
+    #[test]
+    fn songs_and_a_commercial_take_turns() {
+        let video = make("quiet.mp4", "color=blue:s=64x36:r=24:d=2", &H264);
+        let sound = [
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=2",
+            "-c:v",
+            "libx264",
+            "-shortest",
+        ];
+        let ad = make("loud.mp4", "color=red:s=64x36:r=24:d=2", &sound);
+        let (sender, told) = std::sync::mpsc::channel();
+        let plan = Plan {
+            videos: vec![ad.clone()],
+            every: Duration::from_secs(4),
+            tell: std::sync::Arc::new(move |spot| drop(sender.send(spot))),
+        };
+        let mut reel = Reel::open(&video, None, (64, 36), 0, 0);
+        let mut airs = Vec::new();
+        for _ in 0..8 * 24 {
+            reel.next(&plan);
+            airs.push(reel.air());
+        }
+        std::fs::remove_file(&ad).unwrap();
+        std::fs::remove_file(&video).unwrap();
+        assert!(airs.iter().all(|air| air.songs == 0.0 || air.sound == 0.0));
+        assert_eq!((airs[40].songs, airs[190].songs), (1.0, 1.0));
+        let silent = airs.iter().filter(|air| air.songs == 0.0).count();
+        assert!((44..=54).contains(&silent), "{silent}");
+        assert!(airs.iter().any(|air| air.sound == 1.0));
+        // Only what plays the sound has to know this early.
+        let coming = told.try_iter().next();
+        assert!(matches!(coming, Some(crate::Spot::Coming(video, s)) if video == ad && s > 1.8));
     }
 }

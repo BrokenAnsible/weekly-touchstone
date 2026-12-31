@@ -1,6 +1,7 @@
 //! A curtain in front of the game: a video that loops while viewers wait, and then fades
 //! into what goes on behind it.
 
+mod commercial;
 mod reel;
 
 use std::fs;
@@ -12,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 
+pub use commercial::Spot;
+use commercial::{Air, Plan};
 use reel::Reel;
 
 const FADE: Duration = Duration::from_millis(1200);
@@ -97,6 +100,8 @@ struct State {
     /// Which take the picture is from.
     seen: u32,
     picture: Option<Arc<RgbaImage>>,
+    plan: Plan,
+    air: Air,
 }
 
 impl Default for Curtain {
@@ -115,6 +120,8 @@ impl Default for Curtain {
             held: false,
             seen: 0,
             picture: None,
+            plan: Plan::default(),
+            air: Air::default(),
         }));
         let theirs = Arc::downgrade(&state);
         thread::spawn(move || roll(&theirs));
@@ -158,6 +165,47 @@ impl Curtain {
 
     pub fn video(&self) -> Option<PathBuf> {
         self.0.lock().unwrap().video.clone()
+    }
+
+    /// What comes over the video every now and then, in this order. The first one is first
+    /// again whenever the video starts from the top.
+    pub fn set_commercials(&self, videos: Vec<PathBuf>) {
+        self.0.lock().unwrap().plan.videos = videos;
+    }
+
+    pub fn commercials(&self) -> Vec<PathBuf> {
+        self.0.lock().unwrap().plan.videos.clone()
+    }
+
+    /// How long the video goes on between two of them.
+    pub fn set_commercials_every(&self, every: Duration) {
+        self.0.lock().unwrap().plan.every = every;
+    }
+
+    pub fn commercials_every(&self) -> Duration {
+        self.0.lock().unwrap().plan.every
+    }
+
+    /// `tell` hears about each one, from another thread.
+    pub fn on_commercial(&self, tell: impl Fn(Spot) + Send + Sync + 'static) {
+        self.0.lock().unwrap().plan.tell = Arc::new(tell);
+    }
+
+    /// The commercial that can be seen now.
+    pub fn on_air(&self) -> Option<PathBuf> {
+        self.0.lock().unwrap().air.video.clone()
+    }
+
+    /// How much of a commercial's own sound should be heard, from 0 to 1.
+    pub fn commercial_level(&self) -> f32 {
+        let sound = self.0.lock().unwrap().air.sound;
+        sound * self.level()
+    }
+
+    /// The same for the songs, which make way for it.
+    pub fn songs_level(&self) -> f32 {
+        let songs = self.0.lock().unwrap().air.songs;
+        songs * self.level()
     }
 
     /// Starts the video from the top, after an intro if it should have one.
@@ -314,14 +362,21 @@ fn roll(state: &Weak<Mutex<State>>) {
         let Some(shared) = state.upgrade() else {
             return;
         };
-        let (video, size, intro, take) = {
+        let (video, size, intro, take, plan) = {
             let mut state = shared.lock().unwrap();
             let is_seen = state.down || state.level(Instant::now()) > 0.0;
             if !is_seen {
                 state.picture = None;
+                state.air = Air::default();
             }
             let video = state.video.clone().filter(|_| is_seen);
-            (video, state.size, state.intro.clone(), state.take)
+            (
+                video,
+                state.size,
+                state.intro.clone(),
+                state.take,
+                state.plan.clone(),
+            )
         };
         let Some(video) = video else {
             reel = None;
@@ -334,9 +389,13 @@ fn roll(state: &Weak<Mutex<State>>) {
         if !reel.as_ref().is_some_and(same) {
             // Only its size may have changed. Then it goes on from where it was.
             let going = reel.take().filter(|reel| reel.take == take);
-            let skip = going.map_or(0, |reel| reel.shown_of_intro());
+            let skip = going.as_ref().map_or(0, |reel| reel.shown_of_intro());
             let intro = intro.filter(|_| skip != usize::MAX);
-            reel = Some(Reel::open(&video, intro.as_deref(), size, skip, take));
+            let mut opened = Reel::open(&video, intro.as_deref(), size, skip, take);
+            if let Some(going) = going {
+                opened.take_over(going);
+            }
+            reel = Some(opened);
         }
         let is_held = {
             let state = shared.lock().unwrap();
@@ -353,10 +412,20 @@ fn roll(state: &Weak<Mutex<State>>) {
         if let Some(reel) = &mut reel {
             drop(shared);
             // Waits until it is time for the next picture.
-            let picture = reel.next();
+            let picture = reel.next(&plan);
+            let air = reel.air();
             let Some(shared) = state.upgrade() else {
                 return;
             };
+            let started = {
+                let mut state = shared.lock().unwrap();
+                let started = air.video.clone().filter(|_| state.air.video != air.video);
+                state.air = air;
+                started
+            };
+            if let Some(video) = started {
+                (plan.tell)(Spot::On(video));
+            }
             if let Some(picture) = picture {
                 let mut state = shared.lock().unwrap();
                 state.picture = Some(Arc::new(picture));

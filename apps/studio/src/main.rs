@@ -3,6 +3,7 @@
 mod cast;
 mod clip_sound;
 mod clips;
+mod commercials;
 mod feed;
 mod level;
 mod music_box;
@@ -23,6 +24,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use commercials::{Change, CommercialBox, minutes};
 use feed::{Feed, Status};
 use music_box::{Choice, MusicBox};
 use news::News;
@@ -38,7 +40,7 @@ use touchstone_capture::{Source, sources};
 use touchstone_character::{Actor, characters};
 use touchstone_core::{Config, Keys, MusicMode};
 use touchstone_cover::{Cover, Part, Showing};
-use touchstone_curtain::{intro_of, intro_seconds, videos};
+use touchstone_curtain::{Spot, intro_of, intro_seconds, videos};
 use touchstone_library::Kind;
 use touchstone_media::audio_tracks;
 use touchstone_music::{Deck, Playing, title};
@@ -64,12 +66,17 @@ struct Studio {
     deck: Deck,
     /// Plays the Green Room's playlist.
     green_deck: Deck,
+    /// Plays the sound of commercials.
+    commercial_deck: Deck,
+    /// The one that can be seen now.
+    on_air: Option<PathBuf>,
     /// The device that was on last, which is what the curtain hangs in front of.
     last_device: usize,
     was_down: bool,
     /// The intro waits for a recording to begin, and since when it has been ready.
     record_with_intro: Option<Option<Instant>>,
     playlist_box: Option<PlaylistBox>,
+    commercial_box: Option<CommercialBox>,
     video_box: Option<PictureBox>,
     recorder: Recorder,
     /// Taken by the recorder thread when it starts.
@@ -131,6 +138,7 @@ struct Bindings {
     green_room_video: Chord,
     songs_earlier: Chord,
     songs_later: Chord,
+    commercials: Chord,
     overlay: Chord,
     overlay_place: Chord,
     blur: [(Chord, Part); 5],
@@ -161,6 +169,7 @@ impl Bindings {
             green_room_video: chord("green_room_video", &keys.green_room_video)?,
             songs_earlier: chord("songs_earlier", &keys.songs_earlier)?,
             songs_later: chord("songs_later", &keys.songs_later)?,
+            commercials: chord("commercials", &keys.commercials)?,
             overlay: chord("overlay", &keys.overlay)?,
             overlay_place: chord("overlay_place", &keys.overlay_place)?,
             blur: [
@@ -222,8 +231,24 @@ impl Studio {
         let curtain = feed.curtain.clone();
         // The sound of an intro waits for its picture.
         green_deck.follow(move || match curtain.has_begun() {
-            true => curtain.level(),
+            true => curtain.songs_level(),
             false => 0.0,
+        });
+        let (tape, writer) = (feed.tape.clone(), recorder.clone());
+        let commercial_deck = Deck::new(
+            None,
+            MusicMode::Playlist,
+            config.music.volume,
+            move |heard| tape.push_music(&heard),
+            |_, _| {},
+        );
+        let curtain = feed.curtain.clone();
+        commercial_deck.follow(move || curtain.commercial_level());
+        let deck_of_it = commercial_deck.clone();
+        feed.curtain.on_commercial(move |spot| match spot {
+            // Waits until the commercial can be seen.
+            Spot::Coming(video, seconds) => deck_of_it.play_intro(video, seconds),
+            Spot::On(video) => writer.send(Command::CommercialPlayed(video, Instant::now())),
         });
         let (curtain, playlist) = (feed.curtain.clone(), feed.playlist.clone());
         green_deck.use_list(move || green_songs(&playlist.songs(), curtain.video()));
@@ -239,10 +264,13 @@ impl Studio {
             green_music: green_deck.playing(),
             songs_after: 0,
             green_deck,
+            commercial_deck,
+            on_air: None,
             last_device: 0,
             was_down: false,
             record_with_intro: None,
             playlist_box: None,
+            commercial_box: None,
             video_box: None,
             sound: Sound::default(),
             voice: Voice::default(),
@@ -483,6 +511,22 @@ impl Studio {
         }
     }
 
+    fn edit_commercials(&mut self) {
+        let folder = self.config.folders.commercials().unwrap_or_default();
+        let curtain = &self.feed.curtain;
+        let list = CommercialBox::open(
+            curtain.commercials(),
+            videos(&folder).unwrap_or_default(),
+            curtain.commercials_every().as_secs(),
+        );
+        match list.is_empty() {
+            true => self
+                .news
+                .say(format!("Put short videos in {}", folder.display())),
+            false => self.commercial_box = Some(list),
+        }
+    }
+
     fn choose_green_video(&mut self) {
         let folder = self.config.folders.green_room().unwrap_or_default();
         match videos(&folder) {
@@ -512,6 +556,22 @@ impl Studio {
                         self.play_green_music();
                     }
                 }
+            }
+            return true;
+        }
+        if let Some(list) = &mut self.commercial_box {
+            let change = list.on_key(event, &self.keys.commercials);
+            self.feed.curtain.set_commercials(list.added().to_vec());
+            match change {
+                Change::Nothing => {}
+                Change::Added(video) => self.recorder.send(Command::CommercialAdded(video)),
+                Change::Removed(video) => self.recorder.send(Command::CommercialRemoved(video)),
+                Change::Every(seconds) => {
+                    let every = Duration::from_secs(seconds);
+                    self.feed.curtain.set_commercials_every(every);
+                    self.recorder.send(Command::CommercialsEvery(seconds));
+                }
+                Change::Done => self.commercial_box = None,
             }
             return true;
         }
@@ -890,11 +950,17 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     }
     if !down && studio.feed.curtain.level() == 0.0 && studio.green_deck.playing().song.is_some() {
         studio.green_deck.stop();
+        studio.commercial_deck.stop();
     }
     let video = studio.feed.curtain.video().filter(|_| down);
     let songs_after = video.map_or(0, |video| studio.feed.playlist.start_after(&video));
     if songs_after != studio.songs_after {
         studio.songs_after = songs_after;
+        changed = true;
+    }
+    let on_air = studio.feed.curtain.on_air();
+    if on_air != studio.on_air {
+        studio.on_air = on_air;
         changed = true;
     }
     let green_music = studio.green_deck.playing();
@@ -1032,6 +1098,7 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
             studio.sound.hush(false);
             studio.deck.hush(false);
             studio.green_deck.hush(false);
+            studio.commercial_deck.hush(false);
             studio.feed.hide(false);
         }
         return used;
@@ -1114,6 +1181,11 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     } else if is(&studio.keys.green_room_video) {
         |studio| match studio.in_green_room() {
             true => studio.choose_green_video(),
+            false => studio.say_not_green(),
+        }
+    } else if is(&studio.keys.commercials) {
+        |studio| match studio.in_green_room() {
+            true => studio.edit_commercials(),
             false => studio.say_not_green(),
         }
     } else if green && is(&studio.keys.next_song) {
@@ -1201,6 +1273,7 @@ fn open_viewer(studio: &mut Studio) {
             studio.sound.hush(true);
             studio.deck.hush(true);
             studio.green_deck.hush(true);
+            studio.commercial_deck.hush(true);
             studio.feed.hide(true);
             studio.viewer = Some(viewer);
         }
@@ -1284,6 +1357,8 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
                     music_box.view()
                 } else if let Some(playlist_box) = &studio.playlist_box {
                     playlist_box.view()
+                } else if let Some(commercial_box) = &studio.commercial_box {
+                    commercial_box.view()
                 } else if let Some(video_box) = &studio.video_box {
                     video_box.view()
                 } else if let Some(picture_box) = &studio.picture_box {
@@ -1339,6 +1414,18 @@ fn green_color() -> Color {
 }
 
 /// The Green Room's own music and video, set apart from the music for the game.
+fn describe_commercials(studio: &Studio) -> String {
+    let curtain = &studio.feed.curtain;
+    match (&studio.on_air, curtain.commercials().len()) {
+        (Some(video), _) => format!("{} is on now", touchstone_overlay::name(video)),
+        (None, 0) => "none yet".into(),
+        (None, count) => {
+            let every = minutes(curtain.commercials_every().as_secs());
+            format!("{count}, one every {every}")
+        }
+    }
+}
+
 fn green_section(studio: &Studio) -> El {
     let theme = tok::theme(true);
     let keys = &studio.config.keys;
@@ -1393,6 +1480,14 @@ fn green_section(studio: &Studio) -> El {
                 key(&keys.louder),
                 key(&keys.next_song),
                 key(&keys.playlist)
+            ),
+            theme.text,
+        ))
+        .child(line(
+            format!(
+                "Commercials: {}      {}: add or change",
+                describe_commercials(studio),
+                key(&keys.commercials)
             ),
             theme.text,
         ))

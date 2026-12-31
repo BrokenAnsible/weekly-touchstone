@@ -232,6 +232,11 @@ while the music fades into the game's sound.
   songs start when it fades into the video. If you press `R` in the Green Room, the intro starts
   again so that your recording has all of it. After a break in the middle of a recording it is
   skipped.
+- Short videos can come in between, such as a commercial for something you made. Put them in
+  `~/Videos/weekly-touchstone/commercials`, press `A` in the Green Room and add them with
+  `Space`. One is shown every 2 minutes, from the one you added first to the newest, and then
+  again. `,` and `.` in that list change how often. Your video waits under it. If a commercial
+  has sound, your songs make way for it. Recordings have the commercials too.
 - The music you play during games waits, and carries on when the curtain goes up.
 - Your microphone is off in there. Your character stays on screen if you put it on.
 

@@ -104,6 +104,7 @@ pub struct Folders {
     overlays: String,
     characters: String,
     green_room: String,
+    commercials: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -269,6 +270,7 @@ pub struct Keys {
     pub green_room_video: String,
     pub songs_earlier: String,
     pub songs_later: String,
+    pub commercials: String,
     pub overlay: String,
     pub overlay_place: String,
     pub blur_top: String,
@@ -300,6 +302,7 @@ impl Default for Keys {
             green_room_video: "shift+e".into(),
             songs_earlier: ",".into(),
             songs_later: ".".into(),
+            commercials: "a".into(),
             overlay: "p".into(),
             overlay_place: "shift+p".into(),
             blur_top: "shift+5".into(),
@@ -313,7 +316,7 @@ impl Default for Keys {
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 26] {
+    pub fn all(&self) -> [(&'static str, &str); 27] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
@@ -334,6 +337,7 @@ impl Keys {
             ("green_room_video", &self.green_room_video),
             ("songs_earlier", &self.songs_earlier),
             ("songs_later", &self.songs_later),
+            ("commercials", &self.commercials),
             ("overlay", &self.overlay),
             ("overlay_place", &self.overlay_place),
             ("blur_top", &self.blur_top),
@@ -365,6 +369,15 @@ impl Folders {
         let folder = choose(&self.green_room, dirs::video_dir(), "Videos")?;
         Some(match self.green_room.is_empty() {
             true => folder.join("green-room"),
+            false => folder,
+        })
+    }
+
+    /// Short videos that are shown in between.
+    pub fn commercials(&self) -> Option<PathBuf> {
+        let folder = choose(&self.commercials, dirs::video_dir(), "Videos")?;
+        Some(match self.commercials.is_empty() {
+            true => folder.join("commercials"),
             false => folder,
         })
     }

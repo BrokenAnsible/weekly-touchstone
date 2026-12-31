@@ -33,6 +33,9 @@ characters = ""
 # Videos for people to watch while they wait. Empty means a `green-room` folder inside
 # Videos/weekly-touchstone.
 green_room = ""
+# Short videos that are shown in between. Empty means a `commercials` folder inside
+# Videos/weekly-touchstone.
+commercials = ""
 
 [recording]
 # "auto" picks the best one that works. Or choose "nvenc", "vaapi" or "x264".
@@ -97,6 +100,7 @@ playlist = "e"
 green_room_video = "shift+e"
 songs_earlier = ","
 songs_later = "."
+commercials = "a"
 overlay = "p"
 overlay_place = "shift+p"
 blur_top = "shift+5"

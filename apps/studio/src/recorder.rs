@@ -51,6 +51,13 @@ pub enum Command {
     PlaylistChanged(Vec<PathBuf>, Vec<PathBuf>),
     /// The Green Room shows this from now on, and its songs start after this many seconds.
     GreenRoom(PathBuf, u32),
+    /// This commercial is shown from now on, after all the others.
+    CommercialAdded(PathBuf),
+    CommercialRemoved(PathBuf),
+    /// This many seconds go by between two of them.
+    CommercialsEvery(u64),
+    /// One was put on the air at this moment.
+    CommercialPlayed(PathBuf, Instant),
     /// The curtain went down or up at this moment.
     Curtain(bool, Instant),
     /// Something was covered or uncovered at this moment.
@@ -292,6 +299,13 @@ impl Worker {
                 feed.curtain.set_video(Some(video));
             }
         }
+        feed.curtain.set_commercials(commercials(&log)?);
+        if let Some(changed) = log.of_type("commercials.every")?.pop()
+            && let Some(seconds) = changed.payload["seconds"].as_u64()
+        {
+            feed.curtain
+                .set_commercials_every(Duration::from_secs(seconds));
+        }
         let details = json!({ "version": env!("CARGO_PKG_VERSION") });
         let activity = Activity::open(&log, &new_id(), &details)?;
         let clip_exports = clips::start(log_path, encoder.clone(), news.clone());
@@ -344,6 +358,27 @@ impl Worker {
                 self.activity
                     .note(&self.log, "green_room.changed", &details)?;
                 Ok(())
+            }
+            Command::CommercialAdded(video) => {
+                let details = json!({ "video": video });
+                self.activity
+                    .note(&self.log, "commercial.added", &details)?;
+                Ok(())
+            }
+            Command::CommercialRemoved(video) => {
+                let details = json!({ "video": video });
+                self.activity
+                    .note(&self.log, "commercial.removed", &details)?;
+                Ok(())
+            }
+            Command::CommercialsEvery(seconds) => {
+                let details = json!({ "seconds": seconds });
+                self.activity
+                    .note(&self.log, "commercials.every", &details)?;
+                Ok(())
+            }
+            Command::CommercialPlayed(video, at) => {
+                self.note("commercial.played", json!({ "video": video }), at)
             }
             Command::Curtain(down, at) => {
                 let kind = match down {
@@ -784,6 +819,24 @@ fn volume_details(source: &str, volume: u8) -> Value {
     json!({ "source": source, "volume": volume })
 }
 
+/// The commercials that were added and not taken out again, oldest first.
+fn commercials(log: &EventLog) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut changes = log.of_type("commercial.added")?;
+    changes.extend(log.of_type("commercial.removed")?);
+    changes.sort_by_key(|change| change.seq);
+    let mut videos: Vec<PathBuf> = Vec::new();
+    for change in changes {
+        let Some(video) = change.payload["video"].as_str().map(PathBuf::from) else {
+            continue;
+        };
+        videos.retain(|other| *other != video);
+        if change.kind == "commercial.added" {
+            videos.push(video);
+        }
+    }
+    Ok(videos)
+}
+
 /// The volume each source was last given.
 fn source_volumes(log: &EventLog) -> Result<HashMap<String, u8>, Box<dyn Error>> {
     let events = log.of_type("source.volume")?;
@@ -843,4 +896,32 @@ fn recover(log: &EventLog, news: &News) -> Outcome {
 
 fn millis(from: Instant, to: Instant) -> i64 {
     to.saturating_duration_since(from).as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commercials_go_from_the_oldest_to_the_newest() {
+        let path = std::env::temp_dir().join(format!("commercials-{}.db", std::process::id()));
+        let log = EventLog::open(&path).unwrap();
+        assert!(commercials(&log).unwrap().is_empty());
+        let mut activity = Activity::open(&log, &new_id(), &json!({})).unwrap();
+        for (kind, video) in [
+            ("added", "b.mp4"),
+            ("added", "a.mp4"),
+            ("added", "c.mp4"),
+            ("removed", "a.mp4"),
+            ("removed", "b.mp4"),
+            ("added", "b.mp4"),
+        ] {
+            let details = json!({ "video": video });
+            let kind = format!("commercial.{kind}");
+            activity.note(&log, &kind, &details).unwrap();
+        }
+        let expected = ["c.mp4", "b.mp4"].map(PathBuf::from);
+        assert_eq!(commercials(&log).unwrap(), expected);
+        fs::remove_file(&path).unwrap();
+    }
 }
