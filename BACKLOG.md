@@ -14,8 +14,6 @@ saved or sent unless someone asks for it.
 
 ## Capturing
 
-- **Clean screenshots** with a key of their own, such as `Shift+S`: the game without the
-  character, blur or anything else on top.
 - **Hauppauge at 720p**, as a setting. Less work for the computer, a little softer for 1080i games.
 - **Hauppauge on black or very still pictures**: small gaps between pictures.
 - **Hauppauge sound**: check that it matches the picture.
@@ -32,6 +30,12 @@ saved or sent unless someone asks for it.
 
 ## Magazine
 
+- **A website from what you shipped**, on your own computer first. Uses HTMX to load more.
+- **Publish it** to Cloudflare or a server of your own.
+- **Shorts**: remember where a clip was published, so that a thought about a screenshot finds its
+  video. Several in a row make a lesson. Tall clips for YouTube need a way to choose the part of
+  the picture.
+- Write without a picture.
 - Issues with covers and reviews, made from your own screenshots, as a website. The magazine is a
   folder of its own, outside this project. The app starts an issue, shows it and publishes it. An
   EPUB may come later.

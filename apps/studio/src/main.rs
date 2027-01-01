@@ -5,6 +5,7 @@ mod clip_sound;
 mod clips;
 mod commercials;
 mod feed;
+mod gallery;
 mod level;
 mod live_box;
 mod mic;
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use commercials::{Change, CommercialBox, minutes};
 use feed::{Feed, Status};
+use gallery::Gallery;
 use live_box::{Answer, LiveBox};
 use music_box::{Choice, MusicBox};
 use news::News;
@@ -46,7 +48,7 @@ use touchstone_character::{Actor, characters};
 use touchstone_core::{Config, Keys, MusicMode};
 use touchstone_cover::{Cover, Part, Showing};
 use touchstone_curtain::{Spot, intro_of, intro_seconds, videos};
-use touchstone_library::Kind;
+use touchstone_library::{Kind, Look};
 use touchstone_live::{AudienceAddress, Phase, Service, Viewers};
 use touchstone_log::EventLog;
 use touchstone_media::audio_tracks;
@@ -97,6 +99,8 @@ struct Studio {
     inbox: Receiver<String>,
     /// Open in place of the live preview.
     viewer: Option<ViewerScreen>,
+    /// Open in place of the live preview as well.
+    gallery: Option<Gallery>,
     /// Open while tags are being typed. Other keys then only type.
     tag_box: Option<TagBox>,
     /// Open while a song is being chosen.
@@ -136,10 +140,12 @@ struct Bindings {
     record: Chord,
     clip: Chord,
     screenshot: Chord,
+    clean_screenshot: Chord,
     listen: Chord,
     on_air: Chord,
     go_live: Chord,
     viewer: Chord,
+    gallery: Chord,
     tags: Chord,
     music: Chord,
     music_mode: Chord,
@@ -169,10 +175,12 @@ impl Bindings {
             record: chord("record", &keys.record)?,
             clip: chord("clip", &keys.clip)?,
             screenshot: chord("screenshot", &keys.screenshot)?,
+            clean_screenshot: chord("clean_screenshot", &keys.clean_screenshot)?,
             listen: chord("listen", &keys.listen)?,
             on_air: chord("on_air", &keys.on_air)?,
             go_live: chord("go_live", &keys.go_live)?,
             viewer: chord("viewer", &keys.viewer)?,
+            gallery: chord("gallery", &keys.gallery)?,
             tags: chord("tags", &keys.tags)?,
             music: chord("music", &keys.music)?,
             music_mode: chord("music_mode", &keys.music_mode)?,
@@ -300,6 +308,7 @@ impl Studio {
             news: News::new(sender),
             inbox,
             viewer: None,
+            gallery: None,
             tag_box: None,
             music_box: None,
             picture_box: None,
@@ -1120,6 +1129,9 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     if let Some(viewer) = &mut studio.viewer {
         changed |= viewer.poll();
     }
+    if let Some(gallery) = &mut studio.gallery {
+        changed |= gallery.poll(now, &studio.news);
+    }
     let tags = studio.recorder.tags();
     if tags != studio.tags {
         studio.tags = tags;
@@ -1221,11 +1233,15 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if viewer.is_closed() {
             studio.viewer = None;
-            studio.sound.hush(false);
-            studio.deck.hush(false);
-            studio.green_deck.hush(false);
-            studio.commercial_deck.hush(false);
-            studio.feed.hide(false);
+            studio.show_live(true);
+        }
+        return used;
+    }
+    if let Some(gallery) = &mut studio.gallery {
+        let used = gallery.on_key(event, tx, &studio.news);
+        if gallery.is_closed() {
+            studio.gallery = None;
+            studio.show_live(true);
         }
         return used;
     }
@@ -1245,7 +1261,12 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // Capturing goes on while an overlay is moved. The rest can wait.
     let keys = &studio.keys;
-    let capturing = [&keys.record, &keys.clip, &keys.screenshot];
+    let capturing = [
+        &keys.record,
+        &keys.clip,
+        &keys.screenshot,
+        &keys.clean_screenshot,
+    ];
     let blurring = keys.blur.iter().map(|(chord, _)| chord);
     if studio.placing.is_some() && !capturing.into_iter().chain(blurring).any(is) {
         return true;
@@ -1258,7 +1279,12 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if studio.in_dressing_room() {
         let keys = &studio.keys;
-        let no_picture = [&keys.record, &keys.clip, &keys.screenshot];
+        let no_picture = [
+            &keys.record,
+            &keys.clip,
+            &keys.screenshot,
+            &keys.clean_screenshot,
+        ];
         if no_picture.into_iter().any(is) {
             let news = "Recording is off in the dressing room. Ctrl and a number takes you out";
             studio.news.say(news);
@@ -1340,8 +1366,10 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         |studio| {
             let folder = studio.config.folders.screenshots();
             let frame = studio.feed.latest_frame(studio.selector.current());
-            screenshot::take(folder, frame, &studio.recorder, &studio.news);
+            screenshot::take(folder, frame, Look::AsSeen, &studio.recorder, &studio.news);
         }
+    } else if is(&studio.keys.clean_screenshot) {
+        take_clean_screenshot
     } else if is(&studio.keys.go_live) {
         |studio| studio.ask_about_live()
     } else if is(&studio.keys.on_air) {
@@ -1381,6 +1409,8 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
         Studio::move_overlay
     } else if is(&studio.keys.viewer) {
         open_viewer
+    } else if is(&studio.keys.gallery) {
+        open_gallery
     } else {
         return false;
     };
@@ -1391,26 +1421,70 @@ fn on_key(studio: &mut Studio, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn open_viewer(studio: &mut Studio) {
-    if studio.recorder.live().is_some() {
-        studio
-            .news
-            .say("End the stream first, then open the viewer");
+impl Studio {
+    /// Picture and sound make way for the clip viewer and the gallery.
+    fn show_live(&self, on: bool) {
+        self.sound.hush(!on);
+        self.deck.hush(!on);
+        self.green_deck.hush(!on);
+        self.commercial_deck.hush(!on);
+        self.feed.hide(!on);
+    }
+
+    /// Whether the live view can go away now. Says why not.
+    fn can_leave_live(&self, to: &str) -> bool {
+        let first = match (self.recorder.live().is_some(), self.progress.is_some()) {
+            (true, _) => "End the stream",
+            (_, true) => "Stop recording",
+            _ => return true,
+        };
+        self.news.say(format!("{first} first, then open the {to}"));
+        false
+    }
+}
+
+fn take_clean_screenshot(studio: &mut Studio) {
+    let Some(clean) = studio.feed.clean_frame(studio.selector.current()) else {
+        let words = "No clean screenshot: the picture is covered, or there is none";
+        return studio.news.say(words);
+    };
+    let look = match clean.uncovered {
+        true => Look::Uncovered,
+        false => Look::Clean,
+    };
+    let folder = studio.config.folders.screenshots();
+    let frame = Some(clean.frame);
+    screenshot::take(folder, frame, look, &studio.recorder, &studio.news);
+}
+
+fn open_gallery(studio: &mut Studio) {
+    if !studio.can_leave_live("gallery") {
         return;
     }
-    if studio.progress.is_some() {
-        studio
-            .news
-            .say("Stop recording first, then open the viewer");
+    match Gallery::open(&studio.news) {
+        Ok(Some(gallery)) => {
+            studio.show_live(false);
+            studio.gallery = Some(gallery);
+        }
+        Ok(None) => {
+            let keys = &studio.config.keys;
+            studio.news.say(format!(
+                "There are no screenshots yet. {} takes one, and {} a clean one",
+                keys.screenshot.to_uppercase(),
+                keys.clean_screenshot.to_uppercase()
+            ));
+        }
+        Err(error) => studio.news.say(format!("Cannot open the gallery: {error}")),
+    }
+}
+
+fn open_viewer(studio: &mut Studio) {
+    if !studio.can_leave_live("viewer") {
         return;
     }
     match ViewerScreen::open(&studio.recorder.sessions(), &studio.news) {
         Some(viewer) => {
-            studio.sound.hush(true);
-            studio.deck.hush(true);
-            studio.green_deck.hush(true);
-            studio.commercial_deck.hush(true);
-            studio.feed.hide(true);
+            studio.show_live(false);
             studio.viewer = Some(viewer);
         }
         None => studio.news.say("There are no clips yet"),
@@ -1423,6 +1497,9 @@ fn view(studio: &Studio, _: &mut Cx<Studio>) -> El {
     if let Some(viewer) = &studio.viewer {
         let (tag_box, music_box) = (studio.tag_box.as_ref(), studio.music_box.as_ref());
         return viewer.view(message, tag_box, music_box, &studio.config.keys);
+    }
+    if let Some(gallery) = &studio.gallery {
+        return gallery.view(message);
     }
     let capturing = studio.recorder.progress().map(|progress| progress.kind);
     let status = match &studio.progress {
@@ -1784,6 +1861,7 @@ fn describe_keys(keys: &Keys, capturing: Option<Kind>) -> String {
     ];
     if idle {
         hints.push((&keys.viewer, "view clips"));
+        hints.push((&keys.gallery, "write"));
     }
     let hints: Vec<String> = hints
         .into_iter()
@@ -1954,7 +2032,12 @@ fn main() {
         ..AppSpec::new("Weekly Touchstone", (960.0, 810.0), Studio::new, view)
     };
     App::new(spec)
-        .on_quit(|studio, _| studio.recorder.finish_live())
+        .on_quit(|studio, _| {
+            if let Some(gallery) = &mut studio.gallery {
+                gallery.save(&studio.news);
+            }
+            studio.recorder.finish_live();
+        })
         .run();
 }
 

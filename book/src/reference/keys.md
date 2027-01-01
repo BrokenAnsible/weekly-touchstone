@@ -10,9 +10,11 @@ you can change them in your [settings](settings.md).
 | `R` | Start or stop recording |
 | `C` | Start or stop a clip |
 | `S` | Take a screenshot |
+| `Shift+S` | Take a [clean screenshot](../use/write.md#clean-screenshots): only the game |
 | `O` | [Go on the air](../use/microphone.md) or off it |
 | `Shift+L` | [Go live](../use/stream.md), or end the stream |
 | `V` | Open the [clip viewer](../use/fix-a-clip.md) |
+| `G` | [Write about your screenshots](../use/write.md) |
 | `T` | Set [tags](../use/tags.md) |
 
 ## Places
@@ -54,5 +56,6 @@ you can change them in your [settings](settings.md).
 | `,` / `.` (comma and period) | Let the songs start earlier or later |
 | `A` | Add commercials |
 
-The keys of the clip viewer are in [Fix a clip](../use/fix-a-clip.md), and those for moving a picture
+The keys of the clip viewer are in [Fix a clip](../use/fix-a-clip.md), those for writing in
+[Write about your games](../use/write.md), and those for moving a picture
 in [Pictures and characters](../use/characters.md#a-picture).

@@ -17,6 +17,7 @@ touchstone-live = { version = "0.1.0", path = "../../crates/live" }
 touchstone-log = { version = "0.1.0", path = "../../crates/log" }
 touchstone-media = { version = "0.1.0", path = "../../crates/media" }
 touchstone-music = { version = "0.1.0", path = "../../crates/music" }
+touchstone-opinion = { version = "0.1.0", path = "../../crates/opinion" }
 touchstone-overlay = { version = "0.1.0", path = "../../crates/overlay" }
 touchstone-play = { version = "0.1.0", path = "../../crates/play" }
 touchstone-record = { version = "0.1.0", path = "../../crates/record" }

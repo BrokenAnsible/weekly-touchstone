@@ -5,6 +5,7 @@
 | `R` | Start or stop recording |
 | `C` | Start or stop a clip |
 | `S` | Take a screenshot |
+| `Shift+S` | Take a [clean screenshot](write.md#clean-screenshots): only the game |
 
 ## Clips in a recording
 

@@ -19,6 +19,7 @@
 - [The Green Room](use/green-room.md)
 - [Stream live](use/stream.md)
 - [Your statistics](use/statistics.md)
+- [Write about your games](use/write.md)
 
 # Devices
 

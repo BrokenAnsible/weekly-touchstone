@@ -12,6 +12,7 @@ live, and press one key to record, clip, or go live.
 - **Stream live** to YouTube, Twitch, Kick, Rumble and others.
 - **Put a character on screen** that talks when you do.
 - **Hide your name** or anything else with a blur.
+- **Write about your games**, one screenshot at a time.
 - **See your statistics**: hours, clips, and how each stream went.
 - **Let viewers wait** in a Green Room, with your own video and music.
 

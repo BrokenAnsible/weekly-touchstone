@@ -52,7 +52,7 @@ pub enum Command {
     ToggleClip(Instant),
     /// Switch to the source with this number.
     Choose(u8),
-    ScreenshotSaved(PathBuf, Instant),
+    ScreenshotSaved(PathBuf, touchstone_library::Look, Instant),
     /// Set in the order the keys were pressed, so a clip started right after gets them.
     Tag(Target, Vec<String>),
     /// Something changed in the live music, at this moment.
@@ -618,7 +618,7 @@ impl Worker {
                 tossed,
             } => self.toss(&recording, number, tossed),
             Command::Choose(number) => self.choose(number),
-            Command::ScreenshotSaved(path, at) => {
+            Command::ScreenshotSaved(path, look, at) => {
                 let during = self.session.as_ref().zip(self.progress());
                 let during = during.map(|(s, p)| (s.id.as_str(), millis(p.started, at)));
                 Ok(log_screenshot(
@@ -626,6 +626,7 @@ impl Worker {
                     &path,
                     during,
                     &self.current_tags(),
+                    look,
                 )?)
             }
         }

@@ -7,19 +7,31 @@ use std::thread;
 use std::time::Instant;
 
 use touchstone_capture::Frame;
+use touchstone_library::Look;
 use touchstone_record::save_screenshot;
 
 use crate::news::News;
 use crate::recorder::{Command, Recorder};
 
 /// Grabs the frame on screen right now, then saves it in the background.
-pub fn take(folder: Option<PathBuf>, frame: Option<Arc<Frame>>, recorder: &Recorder, news: &News) {
+pub fn take(
+    folder: Option<PathBuf>,
+    frame: Option<Arc<Frame>>,
+    look: Look,
+    recorder: &Recorder,
+    news: &News,
+) {
     let at = Instant::now();
     let (recorder, news) = (recorder.clone(), news.clone());
     thread::spawn(move || match save(frame.as_deref(), folder.as_deref()) {
         Ok(path) => {
-            news.say(format!("Saved {}", path.display()));
-            recorder.send(Command::ScreenshotSaved(path, at));
+            let how = match look {
+                Look::AsSeen => "",
+                Look::Clean => " clean",
+                Look::Uncovered => " clean. What you blurred can be seen in it",
+            };
+            news.say(format!("Saved{how}: {}", path.display()));
+            recorder.send(Command::ScreenshotSaved(path, look, at));
         }
         Err(error) => news.say(format!("Screenshot failed: {error}")),
     });

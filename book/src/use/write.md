@@ -1,0 +1,49 @@
+# Write about your games
+
+Press `G` to see your screenshots one by one, and write what you think of each.
+
+![Writing about a screenshot](../images/gallery.png)
+
+1. `J` and `K` go to the next and previous screenshot.
+2. `Enter` starts writing. What you type is saved by itself when you pause.
+3. `Ctrl+Enter` **ships** it, and goes to the next one.
+
+Shipped means it is ready for readers. **Nothing goes online yet.** A website made from what you
+shipped is the next thing to come.
+
+## While you write
+
+| Key | What it does |
+|---|---|
+| `Ctrl+B` | Bold |
+| `Ctrl+I` | Italic |
+| `Ctrl+K` | Link. Select the words first, or put the cursor in one |
+| `Ctrl+Q` | Quote |
+| `Ctrl+Z` | Undo |
+| `Ctrl+Enter` | Ship it, and go to the next one |
+| `Esc` | Stop writing |
+
+## While you look
+
+| Key | What it does |
+|---|---|
+| `J` / `K` | Next or previous |
+| `Enter` | Write |
+| `Ctrl+Enter` | Ship |
+| `U` | Undo shipping and change it, or bring back what you just deleted |
+| `X` | Delete what you wrote. The screenshot stays |
+| `Esc` | Back to the live view |
+
+What you shipped cannot be changed until you undo shipping it with `U`. So you always know what readers get.
+
+> What you delete is gone from the app, but the history on your computer still has the words.
+> Nothing is ever erased from it.
+
+## Clean screenshots
+
+`S` saves what you see. `Shift+S` saves **only the game**, without your character and without blur.
+
+> **Anything you blurred can be seen in a clean screenshot**, such as your user name. The gallery
+> warns you about those, and asks twice before you ship one.
+
+There is no clean screenshot while the whole picture is hidden, or in the Green Room.

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rune::{Pixels, Waker};
 use touchstone_capture::{Frame, RgbaImage, Source};
 use touchstone_core::Kind;
-use touchstone_cover::Cover;
+use touchstone_cover::{Cover, Part};
 use touchstone_curtain::Curtain;
 use touchstone_overlay::{Anchor, Moving, Overlay, Placement};
 
@@ -43,12 +43,21 @@ pub enum Status {
 /// The newest frame as it may be shown, and the place of its source.
 type Latest = (usize, Arc<Frame>);
 
+/// A frame before anything was put on top.
+#[derive(Clone)]
+pub struct CleanFrame {
+    pub frame: Arc<Frame>,
+    /// Part of the picture was covered, and here it is not.
+    pub uncovered: bool,
+}
+
 /// The newest picture and how the camera is doing. Clones share everything.
 #[derive(Clone)]
 pub struct Feed {
     pub picture: Pixels,
     status: Arc<Mutex<Status>>,
     latest: Arc<Mutex<Option<Latest>>>,
+    clean: Arc<Mutex<Option<(usize, CleanFrame)>>>,
     /// Frames per second the camera promised.
     fps: Arc<Mutex<Option<f64>>>,
     pub tape: Tape,
@@ -76,6 +85,7 @@ impl Feed {
             picture: Pixels::new(),
             status: Arc::new(Mutex::new(Status::Starting)),
             latest: Arc::default(),
+            clean: Arc::default(),
             fps: Arc::default(),
             tape: Tape::default(),
             cover,
@@ -103,6 +113,14 @@ impl Feed {
         (*from == place).then(|| frame.clone())
     }
 
+    /// Like `latest_frame`, but only the game. There is none while the whole picture is hidden,
+    /// because then you do not want it seen.
+    pub fn clean_frame(&self, place: usize) -> Option<CleanFrame> {
+        let clean = self.clean.lock().unwrap();
+        let (from, clean) = clean.as_ref()?;
+        (*from == place).then(|| clean.clone())
+    }
+
     /// Stops preparing pictures that nobody can see. The camera keeps running, so the
     /// preview is back at once.
     pub fn hide(&self, hidden: bool) {
@@ -114,6 +132,9 @@ impl Feed {
     }
 
     fn set_latest(&self, frame: Option<Latest>) {
+        if frame.is_none() {
+            *self.clean.lock().unwrap() = None;
+        }
         *self.latest.lock().unwrap() = frame;
     }
 
@@ -253,6 +274,7 @@ impl Feed {
                 continue;
             }
             let alone = self.curtain.alone((frame.width, frame.height));
+            let mut clean = None;
             let (mut image, changed) = match alone {
                 Some(image) => (image, true),
                 None => {
@@ -262,6 +284,12 @@ impl Feed {
                     };
                     let covered = self.cover.draw(&mut image);
                     let curtained = self.curtain.draw(&mut image);
+                    if !curtained && !self.cover.showing().parts.contains(&Part::Everything) {
+                        clean = Some(CleanFrame {
+                            frame: frame.clone(),
+                            uncovered: covered,
+                        });
+                    }
                     (image, covered || curtained)
                 }
             };
@@ -276,6 +304,7 @@ impl Feed {
             }
             let (width, height) = image.dimensions();
             self.set_latest(Some((place, frame.clone())));
+            *self.clean.lock().unwrap() = clean.map(|clean| (place, clean));
             self.tape.push(&frame, captured);
             // Rune redraws by itself when the picture changes.
             self.picture.set(width, height, image.into_raw());

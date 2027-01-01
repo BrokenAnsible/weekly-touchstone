@@ -441,12 +441,24 @@ impl Activity {
     }
 }
 
+/// What is on a screenshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Just what the window showed.
+    AsSeen,
+    /// Only the game, without anything on top.
+    Clean,
+    /// The same, while something was covered that you can see in it.
+    Uncovered,
+}
+
 /// Notes a saved screenshot, and where in which recording it was taken.
 pub fn log_screenshot(
     log: &EventLog,
     path: &Path,
     during: Option<(&str, i64)>,
     tags: &[String],
+    look: Look,
 ) -> Result<()> {
     let path = path.to_string_lossy();
     let payload = json!({
@@ -454,6 +466,8 @@ pub fn log_screenshot(
         "recording": during.map(|(id, _)| id),
         "at_ms": during.map(|(_, at_ms)| at_ms),
         "tags": tags,
+        "clean": look != Look::AsSeen,
+        "uncovered": look == Look::Uncovered,
     });
     log.append(
         &format!("screenshot:{path}"),

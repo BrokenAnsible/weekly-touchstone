@@ -12,9 +12,15 @@ use std::path::{Path, PathBuf};
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
 use jiff::ZonedDateTime;
-use touchstone_capture::RgbImage;
+use touchstone_capture::{RgbImage, RgbaImage};
 
 /// Saves `image` as a PNG in `dir`, named after the current local time.
+/// Reads a screenshot back.
+pub fn open_screenshot(path: &Path) -> io::Result<RgbaImage> {
+    let image = image::open(path).map_err(io::Error::other)?;
+    Ok(image.into_rgba8())
+}
+
 pub fn save_screenshot(image: &RgbImage, dir: &Path) -> io::Result<PathBuf> {
     let name = ZonedDateTime::now()
         .strftime("%Y-%m-%d_%H-%M-%S-%3f")

@@ -279,8 +279,10 @@ pub struct Keys {
     pub record: String,
     pub clip: String,
     pub screenshot: String,
+    pub clean_screenshot: String,
     pub listen: String,
     pub viewer: String,
+    pub gallery: String,
     pub tags: String,
     pub music: String,
     pub music_mode: String,
@@ -313,8 +315,10 @@ impl Default for Keys {
             record: "r".into(),
             clip: "c".into(),
             screenshot: "s".into(),
+            clean_screenshot: "shift+s".into(),
             listen: "m".into(),
             viewer: "v".into(),
+            gallery: "g".into(),
             tags: "t".into(),
             music: "b".into(),
             music_mode: "shift+b".into(),
@@ -345,13 +349,15 @@ impl Default for Keys {
 
 impl Keys {
     /// Each action's name and its key.
-    pub fn all(&self) -> [(&'static str, &str); 29] {
+    pub fn all(&self) -> [(&'static str, &str); 31] {
         [
             ("record", &self.record),
             ("clip", &self.clip),
             ("screenshot", &self.screenshot),
+            ("clean_screenshot", &self.clean_screenshot),
             ("listen", &self.listen),
             ("viewer", &self.viewer),
+            ("gallery", &self.gallery),
             ("tags", &self.tags),
             ("music", &self.music),
             ("music_mode", &self.music_mode),
