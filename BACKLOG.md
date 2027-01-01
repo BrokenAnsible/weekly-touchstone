@@ -1,0 +1,41 @@
+# Backlog
+
+Ideas for later, in no fixed order. New things should have safe defaults: nothing is recorded,
+saved or sent unless someone asks for it.
+
+## Streaming
+
+- **Record while streaming.** A choice in the "Go live?" list, off by default and remembered in the
+  log. Ending the stream also stops a recording that it started, but not one started with `R`. If
+  the connection drops, the recording goes on.
+- **Title and game from the tags**, for services that allow it.
+
+## Capturing
+
+- **Clean screenshots** with a key of their own, such as `Shift+S`: the game without the
+  character, blur or anything else on top.
+- **Hauppauge at 720p**, as a setting. Less work for the computer, a little softer for 1080i games.
+- **Hauppauge on black or very still pictures**: small gaps between pictures.
+- **Hauppauge sound**: check that it matches the picture.
+- Try the Elgato HD60 S and HD60 S+, and an EVGA card.
+- Open on the device that was used last.
+
+## Characters
+
+- **Move with your head**, using the webcam only for tracking. All on this computer.
+- **Make a character from any video**: a clip that loops and that you can see through.
+- **Make clips with AI**, through a service or a computer at home. Shows the price and asks first,
+  with a limit per month. Keys go to the system's password store.
+- How loud a sound has to be before a character talks.
+
+## Magazine
+
+- Issues with covers and reviews, made from your own screenshots, as a website and an EPUB.
+- A commercial for each new issue in the Green Room.
+- An AI editor that asks questions and helps with the words. Opinions and scores stay yours.
+
+## Later
+
+- Upload clips and recordings.
+- Capture the desktop.
+- Windows.

@@ -42,7 +42,8 @@ commercials = ""
 encoder = "auto"
 
 [live]
-# How much is sent while streaming, in thousands of bits per second. Your upload should be at least a third faster than this.
+# How much is sent while streaming, in thousands of bits per second. Your upload should be at
+# least a third faster than this.
 bitrate = 4500
 # The picture is always this high, whichever device it comes from, at this many pictures per
 # second. For 1080, most services want a bitrate of 6000, which needs a good connection.

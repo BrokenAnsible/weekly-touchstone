@@ -1,0 +1,11 @@
+[book]
+title = "The Weekly Touchstone Book"
+description = "How to capture, clip and stream your games with Weekly Touchstone."
+language = "en"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/BrokenAnsible/weekly-touchstone"
+edit-url-template = "https://github.com/BrokenAnsible/weekly-touchstone/edit/main/book/{path}"
+site-url = "/weekly-touchstone/"

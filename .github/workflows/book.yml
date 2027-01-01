@@ -1,0 +1,45 @@
+# Puts the book online whenever it changes.
+name: Book
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "book/**"
+      - "BUILDING.md"
+      - "crates/core/src/default.toml"
+      - ".github/workflows/book.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      MDBOOK: 0.5.4
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get mdBook
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK}/mdbook-v${MDBOOK}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "$HOME/bin"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - run: mdbook build book
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: book/book
+      - id: deployment
+        uses: actions/deploy-pages@v5

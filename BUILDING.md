@@ -1,7 +1,7 @@
 # Building Weekly Touchstone
 
 How to compile it, run the tests, and find your way around the code. To learn how to use
-it, see the [README](README.md).
+it, see [the book](https://brokenansible.github.io/weekly-touchstone/).
 
 ## What you need
 
@@ -34,7 +34,7 @@ minutes to build. Run the last two commands again whenever you want to update th
 
 If your terminal cannot find them, add `~/.cargo/bin` to your `PATH`.
 
-Then carry on with `touchstone setup` in the [README](README.md#quick-start).
+Then carry on with `touchstone setup` in [the book](https://brokenansible.github.io/weekly-touchstone/start/install.html).
 
 To build without installing, use `cargo build --release`. Both programs end up in
 `target/release`. They run on their own, but only on systems about as new as yours.
@@ -81,6 +81,10 @@ Each part is its own library, and the two apps on top are thin.
 | `crates/overlay` | Pictures on top of the game, such as a character |
 | `crates/cover` | Privacy blur. Includes the Anton font, under the SIL Open Font License |
 | `crates/edit` | Cutting clips out of recordings |
+| `crates/curtain` | The Green Room and its commercials |
+| `crates/character` | Characters that talk along |
+| `crates/live` | Streaming, and the connection that keeps the key safe |
+| `crates/secrets` | The system's password store |
 | `crates/media` | Finding, installing and running FFmpeg |
 | `crates/log` | The event log and background jobs |
 | `crates/library` | Recordings, clips and tags, rebuilt from the log |
@@ -90,6 +94,18 @@ Each part is its own library, and the two apps on top are thin.
 Everything that happens is added to an event log in SQLite. Nothing in it is ever updated
 or deleted, and the database itself refuses to. That is what makes undo, crash recovery
 and going back to an original clip simple.
+
+### The book
+
+It is made with [mdBook](https://rust-lang.github.io/mdBook/). Each chapter is a file in `book/src`,
+and `SUMMARY.md` lists them. To see it while you write:
+
+```sh
+cargo install mdbook
+mdbook serve book --open
+```
+
+Once a change is on GitHub, the book is put online by itself.
 
 ### The window library
 
