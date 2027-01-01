@@ -36,6 +36,18 @@ green_room = ""
 # Short videos that are shown in between. Empty means a `commercials` folder inside
 # Videos/weekly-touchstone.
 commercials = ""
+# Your magazine. Empty means Documents/weekly-touchstone/zine.
+zine = ""
+
+[zine]
+# The languages of your magazine. You write in the first one. Use ["en", "ja"] for Japanese too.
+languages = ["en"]
+# The small word above the name, and the name
+top = { en = "Weekly", ja = "週刊" }
+name = { en = "Touchstone", ja = "試金石" }
+slogan = { en = "Play it, then say what you think", ja = "遊んで、正直に書く。" }
+# Describes your avatar to people who cannot see it
+avatar_is = { en = "", ja = "" }
 
 [recording]
 # "auto" picks the best one that works. Or choose "nvenc", "vaapi" or "x264".

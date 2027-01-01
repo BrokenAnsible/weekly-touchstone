@@ -17,4 +17,8 @@ Run these in a terminal, as `touchstone <command>`.
 | `config` | Check your settings |
 | `config init` | Write a settings file |
 | `stats` | Open a page with [your statistics](../use/statistics.md) |
+| `zine` | Open [your magazine](../use/zine.md). What you ship appears in it by itself |
+| `zine build` | Write the finished website into a folder |
+| `zine finish` | Close this issue, so that the next can start |
+| `zine reopen` | Open the last finished issue again |
 | `log` | Show the newest events |

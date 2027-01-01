@@ -30,17 +30,34 @@ saved or sent unless someone asks for it.
 
 ## Magazine
 
-- **A website from what you shipped**, on your own computer first. Uses HTMX to load more.
 - **Publish it** to Cloudflare or a server of your own.
 - **Shorts**: remember where a clip was published, so that a thought about a screenshot finds its
   video. Several in a row make a lesson. Tall clips for YouTube need a way to choose the part of
   the picture.
 - Write without a picture.
-- Issues with covers and reviews, made from your own screenshots, as a website. The magazine is a
-  folder of its own, outside this project. The app starts an issue, shows it and publishes it. An
-  EPUB may come later.
+- **A canvas for the magazine** in the window: choose the big story, write other headlines, and
+  change what is now in the settings file.
+- **Translate with AI**, with a model at home or a paid one. Nothing goes online before someone
+  approved it, and a change in one language marks the others as out of date.
+- Smaller pictures for the website, so that it loads faster.
+- An EPUB may come later.
 - A commercial for each new issue in the Green Room.
 - An AI editor that asks questions and helps with the words. Opinions and scores stay yours.
+
+## A control board
+
+A board with buttons, knobs and lights, made for this app, that anyone can build.
+
+- **Take commands from outside**, and say what is going on: recording, live, on air, a connection
+  that is too slow. A page on a phone could be the first "board".
+- **An open description of the messages**, so that any chip and any language works.
+- **A command that tests a board**, and shows each button as it is pressed.
+- **Example firmware for the Raspberry Pi Pico** in Rust, with a wiring picture, a parts list and a
+  case to print. Look at [RMK](https://github.com/rmk-rs/rmk) first.
+- **The same board in Blood**, as an experiment. It has been made to run
+  [without an operating system](https://tinycomputers.io/posts/blood-on-z80-porting-a-systems-language-to-a-retroshield-emulator.html).
+  USB would come from the Pico's own C library.
+- Going live takes holding a button, not a tap. Lights show what the app says, not what was pressed.
 
 ## Later
 

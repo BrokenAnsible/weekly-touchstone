@@ -10,10 +10,10 @@ use rune::{
     Block, Chord, Color, El, KeyEvent, Mark, MarkRange, Pixels, RichStyle, SurfaceFit, TextEdit,
     Tx, auto_grow, col, el, row, text_input,
 };
-use touchstone_library::default_log_path;
+use touchstone_library::{default_log_path, parse_tags, reuse_spelling};
 use touchstone_log::EventLog;
 use touchstone_opinion::{
-    Command, Line, Picture, Run, Stage, Words, is_web_address, pictures, tell,
+    Command, Line, Picture, Run, Stage, Words, is_web_address, pictures, retag, tell,
 };
 use touchstone_record::open_screenshot;
 
@@ -22,6 +22,7 @@ use crate::{Studio, line, sign};
 
 const FIELD: &str = "opinion-field";
 const LINK_FIELD: &str = "link-field";
+const TAG_FIELD: &str = "picture-tag-field";
 /// Saves this long after the last change, in seconds.
 const PAUSE: f64 = 2.0;
 const MOST_LINES: usize = 7;
@@ -37,6 +38,8 @@ pub struct Gallery {
     is_writing: bool,
     /// The address of a link while it is being typed.
     link: Option<TextEdit>,
+    /// The tags of this screenshot while they are being typed.
+    tags: Option<TextEdit>,
     /// The words as they were last seen, and when they changed.
     seen: Words,
     changed_at: Option<f64>,
@@ -68,6 +71,7 @@ impl Gallery {
             edit: TextEdit::new(""),
             is_writing: false,
             link: None,
+            tags: None,
             seen: Words::default(),
             changed_at: None,
             deleted: None,
@@ -249,7 +253,7 @@ impl Gallery {
 
     /// Returns whether the key was used.
     pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx, news: &News) -> bool {
-        if self.is_writing {
+        if self.is_writing || self.tags.is_some() {
             // The keys belong to the words.
             return false;
         }
@@ -266,6 +270,8 @@ impl Gallery {
             self.ship(tx, news);
         } else if is("u") {
             self.undo(tx, news);
+        } else if is("t") {
+            self.ask_tags(tx);
         } else if is("x") {
             if self.delete(news) {
                 self.read_words();
@@ -284,6 +290,8 @@ impl Gallery {
         let is = |chord: &str| Chord::parse(chord).is_ok_and(|chord| chord.matches(event));
         if is("ctrl+enter") {
             self.ship(tx, news);
+        } else if is("ctrl+t") {
+            self.ask_tags(tx);
         } else if is("ctrl+k") {
             self.ask_link(tx, news);
         } else if is("ctrl+q") {
@@ -345,6 +353,31 @@ impl Gallery {
         tx.focus(FIELD, false);
     }
 
+    fn ask_tags(&mut self, tx: &mut Tx) {
+        let mut field = TextEdit::new(self.picture().tags.join(", "));
+        field.set_caret(field.text.len());
+        self.tags = Some(field);
+        tx.focus(TAG_FIELD, false);
+    }
+
+    fn close_tags(&mut self, keep: bool, tx: &mut Tx, news: &News) {
+        tx.instant();
+        match self.is_writing {
+            true => tx.focus(FIELD, false),
+            false => tx.blur(),
+        }
+        let Some(field) = self.tags.take().filter(|_| keep) else {
+            return;
+        };
+        let known = self.pictures.iter().flat_map(|picture| &picture.tags);
+        let known: Vec<String> = known.cloned().collect();
+        let tags = reuse_spelling(parse_tags(&field.text), known.iter());
+        let picture = &mut self.pictures[self.index];
+        if let Err(error) = retag(&self.log, picture, tags) {
+            news.say(error.to_string());
+        }
+    }
+
     fn title(&self) -> String {
         let picture = self.picture();
         let taken = picture.at.to_zoned_datetime(jiff::tz::TimeZone::system());
@@ -354,9 +387,10 @@ impl Gallery {
             self.pictures.len(),
             taken.strftime("%b %-d, %Y  %-I:%M %p")
         );
-        if !picture.tags.is_empty() {
-            title += &format!("  |  {}", picture.tags.join(", "));
-        }
+        title += &match picture.tags.is_empty() {
+            true => "  |  no tags".into(),
+            false => format!("  |  {}", picture.tags.join(", ")),
+        };
         if let Some((_, at_ms)) = &picture.recording {
             let seconds = at_ms / 1000;
             title += &format!(
@@ -379,15 +413,17 @@ impl Gallery {
         let hints = match (self.is_writing, self.stage()) {
             (true, _) => {
                 "Ctrl+B: bold    Ctrl+I: italic    Ctrl+K: link    Ctrl+Q: quote    \
-                 Ctrl+Enter: ship, and next    Esc: stop writing"
+                 Ctrl+T: tags    Ctrl+Enter: ship, and next    Esc: stop writing"
             }
-            (_, Stage::None) => "Enter: write    J: next    K: previous    Esc: live view",
+            (_, Stage::None) => {
+                "Enter: write    T: tags    J: next    K: previous    Esc: live view"
+            }
             (_, Stage::Draft) => {
-                "Enter: write    Ctrl+Enter: ship    X: delete    J: next    K: previous    \
+                "Enter: write    Ctrl+Enter: ship    X: delete    T: tags    J: next    K: previous    \
                  Esc: live view"
             }
             (_, Stage::Shipped) => {
-                "U: undo shipping, and change it    J: next    K: previous    Esc: live view"
+                "U: undo shipping, and change it    T: tags    J: next    K: previous    Esc: live view"
             }
         };
         let status = row()
@@ -400,7 +436,8 @@ impl Gallery {
                 line(words.into(), Color::srgb_u8(255, 205, 60))
             }))
             .child(el().grow(1.0))
-            .children(self.is_writing.then(|| self.tools()));
+            .children(self.is_writing.then(|| self.tools()))
+            .child(tag_button());
         let mut lower = col()
             .w_full()
             .padding(10.0)
@@ -408,9 +445,10 @@ impl Gallery {
             .child(line(self.title(), theme.text))
             .child(status)
             .child(self.field(can_change));
-        lower = match &self.link {
-            Some(link) => lower.child(link_field(link)),
-            None => lower.child(line(hints.into(), theme.text_secondary)),
+        lower = match (&self.link, &self.tags) {
+            (Some(link), _) => lower.child(link_field(link)),
+            (_, Some(tags)) => lower.child(tag_field(tags)),
+            _ => lower.child(line(hints.into(), theme.text_secondary)),
         };
         // Always there, so the picture does not jump when a message comes and goes.
         let yellow = Color::srgb_u8(255, 205, 60);
@@ -525,6 +563,29 @@ fn gallery(studio: &mut Studio) -> &mut Gallery {
     gallery.expect("the field only shows while the gallery is open")
 }
 
+fn tag_field(tags: &TextEdit) -> El {
+    let theme = tok::theme(true);
+    let field = text_input(tags, type_::BODY)
+        .key(TAG_FIELD)
+        .label("Tags")
+        .single_line()
+        .grow(1.0)
+        .placeholder("Gem Hills, Boss Run", theme.text_secondary)
+        .on_edit(|studio: &mut Studio| {
+            let tags = gallery(studio).tags.as_mut();
+            tags.expect("the field only shows while they are typed")
+        })
+        .on_submit(|studio: &mut Studio, tx| {
+            let news = studio.news.clone();
+            gallery(studio).close_tags(true, tx, &news);
+        })
+        .on_escape(|studio: &mut Studio, tx| {
+            let news = studio.news.clone();
+            gallery(studio).close_tags(false, tx, &news);
+        });
+    asking("Tags, the game first (Enter: set, Esc: cancel)", field)
+}
+
 fn link_field(link: &TextEdit) -> El {
     let theme = tok::theme(true);
     let field = text_input(link, type_::BODY)
@@ -545,14 +606,30 @@ fn link_field(link: &TextEdit) -> El {
             let news = studio.news.clone();
             gallery(studio).close_link(false, tx, &news);
         });
+    asking("Link to (Enter: set, empty: remove, Esc: cancel)", field)
+}
+
+/// Always there, whether or not it is shipped or being written.
+fn tag_button() -> El {
+    let theme = tok::theme(true);
+    el().px(8.0)
+        .py(1.0)
+        .radius(4.0)
+        .border(1.0, theme.text_secondary)
+        .key("Tags")
+        .label("Change the tags")
+        .child(line("Tags".into(), theme.text_secondary))
+        .on_press(|studio: &mut Studio, tx: &mut Tx| gallery(studio).ask_tags(tx))
+}
+
+/// A question, and the line to answer it in.
+fn asking(question: &str, field: El) -> El {
+    let theme = tok::theme(true);
     row()
         .w_full()
         .gap(10.0)
         .items_center()
-        .child(line(
-            "Link to (Enter: set, empty: remove, Esc: cancel)".into(),
-            Color::srgb_u8(255, 205, 60),
-        ))
+        .child(line(question.into(), Color::srgb_u8(255, 205, 60)))
         .child(
             el().grow(1.0)
                 .padding(6.0)

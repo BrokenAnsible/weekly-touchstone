@@ -5,5 +5,5 @@ mod shelf;
 mod words;
 
 pub use opinion::{Command, Opinion, Refused, Stage, tell};
-pub use shelf::{Picture, pictures};
+pub use shelf::{Picture, pictures, retag};
 pub use words::{Line, Run, Words, is_web_address};

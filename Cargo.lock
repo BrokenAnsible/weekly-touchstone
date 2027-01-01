@@ -3462,6 +3462,7 @@ name = "touchstone"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "jiff",
  "rpassword",
  "serde_json",
  "touchstone-capture",
@@ -3473,6 +3474,7 @@ dependencies = [
  "touchstone-record",
  "touchstone-secrets",
  "touchstone-stats",
+ "touchstone-zine",
 ]
 
 [[package]]
@@ -3559,6 +3561,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "touchstone-localhost"
+version = "0.1.0"
+
+[[package]]
 name = "touchstone-log"
 version = "0.1.0"
 dependencies = [
@@ -3593,6 +3599,7 @@ dependencies = [
  "jiff",
  "pulldown-cmark",
  "serde_json",
+ "touchstone-library",
  "touchstone-log",
 ]
 
@@ -3640,6 +3647,7 @@ dependencies = [
  "maud",
  "serde_json",
  "touchstone-library",
+ "touchstone-localhost",
  "touchstone-log",
 ]
 
@@ -3667,6 +3675,21 @@ dependencies = [
  "touchstone-play",
  "touchstone-record",
  "touchstone-secrets",
+]
+
+[[package]]
+name = "touchstone-zine"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "maud",
+ "serde_json",
+ "touchstone-core",
+ "touchstone-library",
+ "touchstone-localhost",
+ "touchstone-log",
+ "touchstone-opinion",
+ "touchstone-stats",
 ]
 
 [[package]]

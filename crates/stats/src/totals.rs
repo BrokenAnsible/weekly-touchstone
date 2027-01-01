@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
-use touchstone_library::{Kind, Session};
+use touchstone_library::{Kind, Session, screenshots};
 use touchstone_log::{EventLog, Result};
 
-use crate::streams::{Stream, read_tags, streams};
+use crate::streams::{Stream, streams};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Period {
@@ -154,9 +154,8 @@ impl History {
                 recordings.push(Recording { day, session });
             }
         }
-        let shots = log.of_type("screenshot.taken")?;
-        let shots = shots.iter().filter_map(|shot| {
-            let (day, tags) = (day(&shot.at)?, read_tags(shot));
+        let shots = screenshots(log)?.into_iter().filter_map(|(shot, tags)| {
+            let day = day(&shot.at)?;
             Some(Shot { day, tags })
         });
         let shots = shots.collect();

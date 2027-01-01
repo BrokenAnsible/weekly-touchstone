@@ -1,6 +1,7 @@
 //! Every time you went live, put together from the events about it.
 
 use jiff::Timestamp;
+use touchstone_library::LiveTags;
 use touchstone_log::{Event, EventLog, Result};
 
 /// A stream is written down every minute. Without a word for this long, it is over.
@@ -85,15 +86,16 @@ pub fn streams(log: &EventLog, now: Timestamp) -> Result<Vec<Stream>> {
             runs.push(event.stream);
         }
     }
+    let live = LiveTags::read(log)?;
     for run in runs {
-        read_run(&log.stream(&run)?, now, &mut found);
+        read_run(&log.stream(&run)?, &live, now, &mut found);
     }
     found.sort_by_key(|stream| stream.id);
     Ok(found)
 }
 
 /// Reads what happened from opening the app to closing it.
-fn read_run(events: &[Event], now: Timestamp, found: &mut Vec<Stream>) {
+fn read_run(events: &[Event], live: &LiveTags, now: Timestamp, found: &mut Vec<Stream>) {
     let mut tags: Vec<String> = Vec::new();
     let mut open: Option<(Stream, Progress)> = None;
     for event in events {
@@ -117,7 +119,7 @@ fn read_run(events: &[Event], now: Timestamp, found: &mut Vec<Stream>) {
                     found.push(close(cut, now));
                 }
                 open = Some((
-                    start(event, at, &tags),
+                    start(event, at, &live.at(event.seq, tags.clone())),
                     Progress {
                         heard: at,
                         on: None,
@@ -246,7 +248,7 @@ mod tests {
     fn read(events: &[Event], now_minute: i64) -> Vec<Stream> {
         let mut found = Vec::new();
         let now = Timestamp::from_second(now_minute * 60).unwrap();
-        read_run(events, now, &mut found);
+        read_run(events, &LiveTags::default(), now, &mut found);
         found
     }
 

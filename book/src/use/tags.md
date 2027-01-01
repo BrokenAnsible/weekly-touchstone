@@ -6,8 +6,24 @@ Tags help you find things later. Press `T`, type them with commas in between, an
 Elden Ring, Boss Run
 ```
 
-Everything you capture from then on gets them. You can change them while you record. Each clip keeps
-the tags that were on when it started.
+Everything you capture gets them: recordings, streams, clips and screenshots. **Forgot to do it at the
+start?** Just do it now. What you captured since you opened the app gets them too.
+
+- **Adding a tag** gives it to all of those as well.
+- **Going on with another game?** Press `T` and replace the old tag. What you captured before keeps
+  the old one.
+
+## Fix the tags of one thing
+
+| What | How |
+|---|---|
+| A screenshot | `G`, go to it, then `T`, or `Ctrl+T` while you write |
+| A clip | `V`, go to it, then `T` |
+| A recording and all its clips | `V`, go to one of its clips, then `Shift+T` |
+
+What you choose there stays, whatever you do in the live view.
+
+## Find clips
 
 To find clips, ask in a terminal:
 

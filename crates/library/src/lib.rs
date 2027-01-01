@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use touchstone_log::{Event, EventLog, Result, jobs};
 
+mod live_tags;
 mod music;
 mod tags;
 
+pub use live_tags::{LiveTags, screenshots};
 pub use music::{ClipMusic, SessionMusic, Stretch};
 pub use tags::{parse_tags, reuse_spelling};
 
@@ -195,7 +197,7 @@ impl Session {
         self.record(log, kind, json!({ "clip": number }))
     }
 
-    /// Notes tags turned on partway through. Clips already marked keep theirs.
+    /// Notes tags turned on partway through.
     pub fn add_tags(&mut self, log: &EventLog, tags: &[String]) -> Result<()> {
         self.record(log, "recording.tags_added", json!({ "tags": tags }))
     }
@@ -286,20 +288,30 @@ impl Session {
 
     /// Every recording in the log, oldest first.
     pub fn all(log: &EventLog) -> Result<Vec<Self>> {
+        let live = LiveTags::read(log)?;
         log.of_type("recording.started")?
             .iter()
-            .map(|started| Ok(Self::replay(&log.stream(&started.stream)?)))
+            .map(|started| Ok(Self::replay(log.stream(&started.stream)?, &live)))
             .collect()
     }
 
     pub fn load(log: &EventLog, id: &str) -> Result<Option<Self>> {
         let events = log.stream(&stream(id))?;
-        Ok((!events.is_empty()).then(|| Self::replay(&events)))
+        if events.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self::replay(events, &LiveTags::read(log)?)))
     }
 
-    fn replay(events: &[Event]) -> Self {
+    fn replay(mut events: Vec<Event>, live: &LiveTags) -> Self {
+        for event in &mut events {
+            // What you choose for a clip or recording comes after this, and replaces it.
+            if matches!(event.kind.as_str(), "recording.started" | "clip.started") {
+                event.payload["tags"] = json!(live.of(event));
+            }
+        }
         let mut session = Self::blank(&events[0].payload);
-        for event in events {
+        for event in &events {
             session.version = event.version;
             session.apply(&event.kind, &event.payload);
         }

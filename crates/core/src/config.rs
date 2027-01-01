@@ -26,6 +26,7 @@ pub struct Config {
     pub music: Music,
     pub blur: Blur,
     pub voice: Voice,
+    pub zine: Zine,
     pub keys: Keys,
 }
 
@@ -106,6 +107,7 @@ pub struct Folders {
     characters: String,
     green_room: String,
     commercials: String,
+    zine: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -200,6 +202,47 @@ impl Music {
             true => self.short_folder(),
             false => None,
         }
+    }
+}
+
+/// The same text in several languages, by their codes, such as `en` and `ja`.
+pub type Words = BTreeMap<String, String>;
+
+/// Your magazine.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Zine {
+    /// You write in the first one.
+    pub languages: Vec<String>,
+    /// The small word above the name.
+    pub top: Words,
+    pub name: Words,
+    pub slogan: Words,
+    /// Describes your avatar to people who cannot see it.
+    pub avatar_is: Words,
+}
+
+impl Default for Zine {
+    fn default() -> Self {
+        let both =
+            |en: &str, ja: &str| Words::from([("en".into(), en.into()), ("ja".into(), ja.into())]);
+        Self {
+            languages: vec!["en".into()],
+            top: both("Weekly", "週刊"),
+            name: both("Touchstone", "試金石"),
+            slogan: both("Play it, then say what you think", "遊んで、正直に書く。"),
+            avatar_is: both("", ""),
+        }
+    }
+}
+
+impl Zine {
+    /// `words` in `language`, or else in the first language that has them.
+    pub fn say<'a>(&self, words: &'a Words, language: &str) -> Option<&'a str> {
+        let others = self.languages.iter().map(String::as_str);
+        let mut all = std::iter::once(language).chain(others);
+        all.find_map(|language| words.get(language).filter(|text| !text.trim().is_empty()))
+            .map(String::as_str)
     }
 }
 
@@ -419,6 +462,15 @@ impl Folders {
         })
     }
 
+    /// Your magazine: your art goes in, and the finished website comes out.
+    pub fn zine(&self) -> Option<PathBuf> {
+        let folder = choose(&self.zine, dirs::document_dir(), "Documents")?;
+        Some(match self.zine.is_empty() {
+            true => folder.join("zine"),
+            false => folder,
+        })
+    }
+
     /// A folder of clips for each character. Next to the screenshots unless set.
     pub fn characters(&self) -> Option<PathBuf> {
         beside_pictures(&self.characters, "characters")
@@ -520,6 +572,14 @@ impl Config {
         }
         if !(5..=50).contains(&config.blur.edge) {
             return Err("blur: edge must be from 5 to 50".into());
+        }
+        // They become part of addresses.
+        let is_code = |code: &String| {
+            !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        };
+        let languages = &config.zine.languages;
+        if languages.is_empty() || !languages.iter().all(is_code) {
+            return Err(r#"zine: languages needs codes, such as ["en", "ja"]"#.into());
         }
         let keys = config.keys.all();
         let is_number = |key: &str| {
@@ -631,6 +691,18 @@ mod tests {
         );
         let twice = Config::parse("[keys]\nclip = \"R\"").unwrap_err();
         assert_eq!(twice, "keys: record and clip both use \"R\"");
+    }
+
+    #[test]
+    fn a_zine_has_the_words_of_another_language_if_need_be() {
+        let zine = Config::parse("[zine]\nlanguages = ['ja', 'en']\nname = { ja = '試金石' }");
+        let zine = zine.unwrap().zine;
+        assert_eq!(zine.say(&zine.name, "en"), Some("試金石"));
+        assert_eq!(zine.say(&zine.top, "en"), Some("Weekly"));
+        assert_eq!(zine.say(&zine.avatar_is, "en"), None);
+        for wrong in ["[]", "['../x']"] {
+            assert!(Config::parse(&format!("[zine]\nlanguages = {wrong}")).is_err());
+        }
     }
 
     #[test]

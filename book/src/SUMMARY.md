@@ -20,6 +20,7 @@
 - [Stream live](use/stream.md)
 - [Your statistics](use/statistics.md)
 - [Write about your games](use/write.md)
+- [Your magazine](use/zine.md)
 
 # Devices
 

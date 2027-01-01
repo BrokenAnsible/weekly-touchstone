@@ -8,8 +8,8 @@ Press `G` to see your screenshots one by one, and write what you think of each.
 2. `Enter` starts writing. What you type is saved by itself when you pause.
 3. `Ctrl+Enter` **ships** it, and goes to the next one.
 
-Shipped means it is ready for readers. **Nothing goes online yet.** A website made from what you
-shipped is the next thing to come.
+Shipped means it is ready for readers. **Nothing goes online yet.** What you
+shipped is in [your magazine](zine.md), which only you can see.
 
 ## While you write
 
@@ -19,6 +19,7 @@ shipped is the next thing to come.
 | `Ctrl+I` | Italic |
 | `Ctrl+K` | Link. Select the words first, or put the cursor in one |
 | `Ctrl+Q` | Quote |
+| `Ctrl+T` | Change the [tags](tags.md) of the screenshot |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Enter` | Ship it, and go to the next one |
 | `Esc` | Stop writing |
@@ -32,6 +33,7 @@ shipped is the next thing to come.
 | `Ctrl+Enter` | Ship |
 | `U` | Undo shipping and change it, or bring back what you just deleted |
 | `X` | Delete what you wrote. The screenshot stays |
+| `T` | Change its [tags](tags.md). The first one is the game, in [your magazine](zine.md) |
 | `Esc` | Back to the live view |
 
 What you shipped cannot be changed until you undo shipping it with `U`. So you always know what readers get.

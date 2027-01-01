@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use serde_json::json;
+use touchstone_library::screenshots;
 use touchstone_log::{EventLog, LogError};
 
 use crate::opinion::Opinion;
@@ -26,10 +28,27 @@ impl Picture {
     }
 }
 
+/// Changes the tags of a screenshot. The same ones again are not an event.
+pub fn retag(log: &EventLog, picture: &mut Picture, tags: Vec<String>) -> Result<(), LogError> {
+    if picture.tags == tags {
+        return Ok(());
+    }
+    let stream = format!("screenshot:{}", picture.name());
+    let version = log.stream(&stream)?.last().map_or(0, |event| event.version);
+    log.append(
+        &stream,
+        version,
+        "screenshot.tagged",
+        &json!({ "tags": tags }),
+    )?;
+    picture.tags = tags;
+    Ok(())
+}
+
 /// Oldest first. Those whose file is gone are left out.
 pub fn pictures(log: &EventLog) -> Result<Vec<Picture>, LogError> {
     let mut found = Vec::new();
-    for event in log.of_type("screenshot.taken")? {
+    for (event, tags) in screenshots(log)? {
         let text = |key: &str| event.payload[key].as_str();
         let (Some(path), Ok(at)) = (text("path"), event.at.parse()) else {
             continue;
@@ -37,12 +56,11 @@ pub fn pictures(log: &EventLog) -> Result<Vec<Picture>, LogError> {
         if !Path::new(path).is_file() {
             continue;
         }
-        let tags = event.payload["tags"].as_array().into_iter().flatten();
         let recording = text("recording").map(String::from);
         found.push(Picture {
             path: path.into(),
             at,
-            tags: tags.filter_map(|tag| Some(tag.as_str()?.into())).collect(),
+            tags,
             recording: recording.zip(event.payload["at_ms"].as_i64()),
             uncovered: event.payload["uncovered"].as_bool() == Some(true),
             opinion: Opinion::load(log, path)?,
@@ -55,7 +73,6 @@ pub fn pictures(log: &EventLog) -> Result<Vec<Picture>, LogError> {
 mod tests {
     use super::*;
     use crate::{Command, Stage, tell};
-    use serde_json::json;
 
     #[test]
     fn pictures_come_with_their_opinion() {
@@ -73,7 +90,15 @@ mod tests {
                 .unwrap();
         }
         tell(&log, &name, &Command::AddOpinion("Nice".into())).unwrap();
+        let mut found = pictures(&log).unwrap();
+        assert_eq!(found[0].tags, ["Gem Hills"]);
+        for tags in [vec![], vec!["Moon Kart".to_string()]] {
+            retag(&log, &mut found[0], tags.clone()).unwrap();
+            retag(&log, &mut found[0], tags).unwrap();
+        }
+        assert_eq!(log.of_type("screenshot.tagged").unwrap().len(), 2);
         let found = pictures(&log).unwrap();
+        assert_eq!(found[0].tags, ["Moon Kart"]);
         std::fs::remove_file(&here).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].recording, Some(("r1".into(), 1500)));

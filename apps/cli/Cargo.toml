@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 dirs = "7.0.0"
+jiff = "1.1.1"
 rpassword = "7"
 serde_json = "1.0.157"
 touchstone-capture = { version = "0.1.0", path = "../../crates/capture" }
@@ -16,3 +17,4 @@ touchstone-media = { version = "0.1.0", path = "../../crates/media" }
 touchstone-record = { version = "0.1.0", path = "../../crates/record" }
 touchstone-secrets = { version = "0.1.0", path = "../../crates/secrets" }
 touchstone-stats = { version = "0.1.0", path = "../../crates/stats" }
+touchstone-zine = { version = "0.1.0", path = "../../crates/zine" }

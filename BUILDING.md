@@ -85,6 +85,8 @@ Each part is its own library, and the two apps on top are thin.
 | `crates/character` | Characters that talk along |
 | `crates/live` | Streaming, and the connection that keeps the key safe |
 | `crates/opinion` | What you write about screenshots, and the events for it |
+| `crates/localhost` | The small web server behind pages that only this computer can open |
+| `crates/zine` | The magazine, made from the event log as a website in a folder |
 | `crates/stats` | The page with your statistics, which uses [HTMX](https://htmx.org) |
 | `crates/secrets` | The system's password store |
 | `crates/media` | Finding, installing and running FFmpeg |

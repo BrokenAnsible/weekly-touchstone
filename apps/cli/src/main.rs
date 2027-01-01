@@ -11,15 +11,17 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 use ask::Terminal;
+use jiff::Timestamp;
 use touchstone_capture::{
     DeviceScan, VideoMode, VideoSource, capture_frame, find_video_device, scan_video_devices,
     sound_inputs, sources,
 };
-use touchstone_core::{Config, save_sources};
+use touchstone_core::{Config, Zine, save_sources};
 use touchstone_library::{Session, default_log_path, parse_tags};
 use touchstone_log::EventLog;
 use touchstone_media::install;
 use touchstone_record::save_screenshot;
+use touchstone_zine::{art_folder, site_folder};
 
 const USAGE: &str = "\
 Usage: touchstone <command>
@@ -44,6 +46,10 @@ Using it:
   clips [TAGS]          List clips, or only those with all of these tags, such as
                         \"Elden Ring, Boss Run\"
   stats                 Open a page with your statistics, which only this computer can see
+  zine                  Open your magazine. What you ship appears in it by itself
+  zine build            Write the finished website into a folder
+  zine finish           Close this issue. What you ship from now on goes into the next
+  zine reopen           Open the last finished issue again
   log                   Show the newest events, such as recordings and clips";
 
 type Outcome = Result<ExitCode, Box<dyn Error>>;
@@ -65,6 +71,10 @@ fn main() -> ExitCode {
         ["clips"] => clips(""),
         ["clips", tags @ ..] => clips(&tags.join(" ")),
         ["stats"] => stats(),
+        ["zine"] => zine(),
+        ["zine", "build"] => zine_build(),
+        ["zine", "finish"] => zine_finish(),
+        ["zine", "reopen"] => zine_reopen(),
         ["log"] => log(),
         ["streams"] => streams::list().map(|()| ExitCode::SUCCESS),
         ["streams", "add"] => {
@@ -198,21 +208,70 @@ fn log() -> Outcome {
 
 fn stats() -> Outcome {
     let log = default_log_path().ok_or("could not find your data folder")?;
-    touchstone_stats::serve(log, |address| {
-        println!("Your statistics are at {address}");
-        println!("Only this computer can open them. Press Ctrl+C here when you are done.");
-        let opener = match cfg!(windows) {
-            true => "explorer",
-            false => "xdg-open",
-        };
-        // Without one, the address is there to click.
-        let _ = Command::new(opener)
-            .arg(address)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+    touchstone_stats::serve(log, |address| open_page("Your statistics are", address))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn zine() -> Outcome {
+    let (zine, folder, log) = zine_places()?;
+    println!("Your art goes in {}", art_folder(&folder).display());
+    touchstone_zine::serve(zine, folder, log, |address| {
+        open_page("Your magazine is", address);
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn zine_build() -> Outcome {
+    let (zine, folder, log) = zine_places()?;
+    touchstone_zine::build(&zine, &folder, &log)?;
+    println!(
+        "The finished website is in {}",
+        site_folder(&folder).display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The settings, the folder of the magazine, and the log it is made from.
+fn zine_places() -> Result<(Zine, PathBuf, PathBuf), Box<dyn Error>> {
+    let log = default_log_path().ok_or("could not find your data folder")?;
+    let config = Config::load()?;
+    let folder = config.folders.zine();
+    let folder = folder.ok_or("could not find your Documents folder")?;
+    Ok((config.zine, folder, log))
+}
+
+fn zine_finish() -> Outcome {
+    let number = touchstone_zine::finish(&open_log()?, Timestamp::now())?;
+    println!("No. {number} is finished. What you ship from now on goes into the next one.");
+    println!("To open it again, run: touchstone zine reopen");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn zine_reopen() -> Outcome {
+    let number = touchstone_zine::reopen(&open_log()?)?;
+    println!("No. {number} is open again. What you shipped since then is now part of it.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn open_log() -> Result<EventLog, Box<dyn Error>> {
+    let path = default_log_path().ok_or("could not find your data folder")?;
+    Ok(EventLog::open(&path)?)
+}
+
+/// Says where a page is, and opens it in the browser.
+fn open_page(what: &str, address: &str) {
+    println!("{what} at {address}");
+    println!("Only this computer can open it. Press Ctrl+C here when you are done.");
+    let opener = match cfg!(windows) {
+        true => "explorer",
+        false => "xdg-open",
+    };
+    // Without one, the address is there to click.
+    let _ = Command::new(opener)
+        .arg(address)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn screenshot(device: Option<&str>) -> Outcome {

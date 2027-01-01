@@ -7,6 +7,7 @@
 | Recordings and their clips | `~/Videos/weekly-touchstone/<date and time>/` |
 | Clips taken on their own | `~/Videos/weekly-touchstone/clips/` |
 | Screenshots | `~/Pictures/weekly-touchstone/` |
+| Your magazine, as a website | `~/Documents/weekly-touchstone/zine/site/` |
 
 `~/Videos/weekly-touchstone/clips/masters/` has what those clips are made from. Keep it if you want to
 change them later.
@@ -22,6 +23,7 @@ change them later.
 | Green Room videos | `~/Videos/weekly-touchstone/green-room/` |
 | Green Room songs | `~/Music/weekly-touchstone/green-room/` |
 | Commercials | `~/Videos/weekly-touchstone/commercials/` |
+| Pictures for your magazine | `~/Documents/weekly-touchstone/zine/art/` |
 
 ## What the app needs
 

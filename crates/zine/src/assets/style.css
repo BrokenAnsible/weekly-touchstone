@@ -1,0 +1,165 @@
+@font-face { font-family: Righteous; src: url(fonts/righteous.woff2); }
+@font-face { font-family: Pacifico; src: url(fonts/pacifico.woff2); }
+@font-face { font-family: "M Plus"; src: url(fonts/mplus.woff2); font-weight: 800 900; }
+
+:root { --one: #3f83bf; --label: #2f6ea8; --edge: #143f6b; --three: #e23b36; --two: #f4bf45; --ink: #1a1a1a; }
+:root:lang(ja) { --one: #e23b36; --label: #cf302c; --edge: #8f1719; --three: #3f83bf; }
+
+* { box-sizing: border-box; }
+html { --bar: 60px; }
+/* On a cover that is 160 wide and 90 high, one is 1rem. It fits the window beside the bar. */
+html:has(.cover) { font-size: min((100vw - var(--bar)) / 160, 100vh / 90); }
+body { margin: 0; padding-left: var(--bar); background: #fff6d6; color: var(--ink); font-family: "M Plus", "Hiragino Sans", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic", system-ui, sans-serif; font-weight: 800; }
+h1, h2, p, ul, dl, dd { margin: 0; padding: 0; }
+ul { list-style: none; }
+/* Japanese has no spaces, so this keeps words together where the browser can. */
+:lang(ja) { word-break: auto-phrase; }
+
+a { color: inherit; }
+a:focus-visible, summary:focus-visible { outline: 3px solid var(--two); outline-offset: 2px; }
+
+/* The page numbers. Opening them shows the titles too. */
+.pages { position: fixed; z-index: 1; left: 0; top: 0; bottom: 0; width: var(--bar); display: flex; flex-direction: column; gap: 10px; padding: 6px; background: var(--ink); color: #fff; font-size: 17px; overflow-y: auto; }
+.pages:has([open]) { width: min(320px, 100vw); }
+.pages a { display: flex; align-items: center; min-height: 44px; border-radius: 6px; color: #fff; text-decoration: none; }
+.pages a:hover { background: #3a3a3a; }
+.pages a[aria-current] { background: var(--one); }
+.pages ol { margin: 0; padding: 0; list-style: none; }
+.pages summary { display: grid; place-items: center; width: 48px; height: 44px; cursor: pointer; list-style: none; }
+.pages summary::-webkit-details-marker { display: none; }
+.pages summary svg { width: 24px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; }
+.number { flex: none; width: 48px; text-align: center; }
+.title { display: none; padding-right: 12px; }
+.pages:has([open]) .title { display: block; }
+.turn, .issues { display: none; }
+.pages:has([open]) .issues { display: block; border-top: 1px solid #555; padding-top: 10px; }
+.issues a { padding: 0 14px; }
+.languages { margin-top: auto; }
+.languages a { justify-content: center; width: 48px; font-size: 15px; }
+
+.finished img { display: block; margin: 0 auto; max-width: 100%; max-height: 100vh; }
+
+/* The cover fills the window, and the next page follows. */
+.front { display: grid; align-content: center; min-height: 100vh; }
+.cover { position: relative; width: 160rem; height: 90rem; margin: 0 auto; overflow: hidden; }
+.rays { position: absolute; inset: 0; width: 100%; height: 100%; background: #fff6d6; }
+.ray { fill: #ffe08a; }
+.one { fill: var(--one); } .two { fill: var(--two); } .three { fill: var(--three); }
+
+.logo { position: absolute; left: 2rem; top: 1.4rem; width: 82rem; overflow: visible; }
+.logo text { stroke-linejoin: round; }
+.name { font-family: Righteous, "M Plus", sans-serif; }
+.name .shade { fill: var(--edge); stroke: var(--edge); stroke-width: 30; }
+.name .edge { stroke: var(--edge); stroke-width: 28; }
+.name .gap { fill: #fff; stroke: #fff; stroke-width: 18; }
+.name .fill { fill: var(--one); }
+.top { font-family: Pacifico, cursive; font-size: 76px; }
+.top .shade { fill: var(--edge); stroke: var(--edge); stroke-width: 18; }
+.top .fill { fill: #fff; }
+:lang(ja) .name { font-family: "Hiragino Sans", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic", sans-serif; font-weight: 900; }
+:lang(ja) .name .edge { stroke: var(--one); stroke-width: 24; }
+:lang(ja) .name .gap { display: none; }
+:lang(ja) .name .fill { fill: #fff; }
+.box { fill: #fff; stroke: var(--ink); stroke-width: 4; }
+.boxed { fill: var(--ink); font-weight: 900; }
+
+.facts { position: absolute; left: 33rem; top: 2rem; display: flex; gap: 1.2rem; font-size: 1.9rem; line-height: 1.2; }
+.facts span { background: #fff; border: .3rem solid var(--ink); padding: .5rem 1.4rem; }
+.facts span:last-child { background: var(--two); }
+
+.shot img { display: block; width: 100%; height: auto; }
+.shot { position: absolute; left: 50rem; top: 30rem; width: 76rem; border: 1rem solid #fff; box-shadow: 0 0 0 .3rem var(--ink), 1rem 1rem 0 .3rem var(--ink); rotate: 2deg; }
+.avatar { position: absolute; left: 62rem; top: 10.4rem; width: 72rem; height: 79.6rem; object-fit: contain; object-position: bottom; }
+
+.left { position: absolute; left: 3rem; top: 29.2rem; width: 31rem; display: flex; flex-direction: column; gap: 2.2rem; }
+:lang(ja) .left { top: 30.6rem; }
+a.card, a.main { display: block; text-decoration: none; }
+.card { background: #fff; border: .3rem solid var(--ink); box-shadow: .6rem .6rem 0 var(--ink); padding: 0 1.6rem 1.4rem; }
+.label { display: block; width: fit-content; background: var(--two); border: .3rem solid var(--ink); margin: -1.4rem 0 .8rem -2.6rem; padding: .2rem 1.2rem; font-size: 1.9rem; }
+.card h2 { font-size: 2.7rem; line-height: 1.22; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.right .card h2 { -webkit-line-clamp: 4; }
+.left .card:nth-child(3n+2) .label { background: #2f6ea8; color: #fff; }
+.left .card:nth-child(3n) .label { background: #cf302c; color: #fff; }
+
+.right { position: absolute; right: 3rem; top: 3.6rem; width: 30.5rem; }
+.right .label { background: var(--label); color: #fff; }
+.right .card h2 { font-size: 3.1rem; }
+/* Japanese reads from top to bottom, and the next line is to the left. */
+.right:lang(ja) .card:not(.sideways) { display: flex; width: fit-content; margin-left: auto; padding: 0; writing-mode: vertical-rl; flex-direction: column; }
+.right:lang(ja) .card:not(.sideways) .label { margin: 0; border: 0; padding: 1.8rem 1.2rem; font-size: 2.5rem; line-height: 1; letter-spacing: .2rem; height: 100%; width: auto; }
+.right:lang(ja) .card:not(.sideways) h2 { display: block; font-size: 4.2rem; line-height: 1.3; padding: 1.8rem 1rem; max-height: 40rem; }
+
+.main { position: absolute; left: 3rem; bottom: 3rem; max-width: 81rem; background: var(--one); color: #fff; border: .4rem solid var(--ink); box-shadow: .8rem .8rem 0 var(--ink); padding: 1.4rem 2.6rem 1.8rem; }
+.main h1 { text-wrap: balance; font-size: 5.1rem; line-height: 1.1; font-weight: 900; }
+.main p { font-size: 2.5rem; line-height: 1.3; margin-top: .6rem; }
+:lang(ja) .main h1 { font-size: 6.2rem; }
+
+.numbers { display: flex; justify-content: space-around; gap: 1.6rem; position: absolute; right: 3rem; bottom: 3rem; min-width: 34rem; background: #fff; border: .3rem solid var(--ink); border-radius: .8rem; padding: 1.2rem 1.8rem 1rem; text-align: center; }
+dl div { display: flex; flex-direction: column-reverse; }
+dt { font-size: 1.7rem; }
+dd { font-size: 4rem; line-height: 1; }
+
+/* The pages after the cover. Calm, so that the pictures and words stand out. */
+.game { background: #fffdf6; min-height: 100vh; padding-bottom: 88px; border-top: 4px solid var(--ink); }
+article { scroll-margin-top: 24px; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+.game header { position: relative; overflow: hidden; padding: 44px max(24px, (100% - 1192px) / 2) 40px; background: var(--one); border-bottom: 4px solid var(--ink); color: #fff; }
+.game header .rays { background: none; opacity: .16; }
+.game header .ray { fill: #fff; }
+.game header .stripes { display: none; }
+.game header > :not(.rays) { position: relative; }
+.game header p { width: fit-content; background: var(--two); border: 3px solid var(--ink); color: var(--ink); padding: 2px 12px; font-size: 17px; }
+.game h2 { margin-top: 14px; font-size: clamp(36px, 5vw, 68px); line-height: 1.08; font-weight: 900; text-wrap: balance; overflow-wrap: anywhere; }
+.note { max-width: 1240px; margin: 28px auto 0; padding: 0 24px; font-size: 17px; }
+article { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 5fr); gap: 36px; align-items: start; max-width: 1240px; margin: 52px auto 0; padding: 0 24px; }
+.picture { display: block; border: 4px solid var(--ink); box-shadow: 8px 8px 0 var(--ink); background: var(--ink); }
+.picture img { display: block; width: 100%; height: auto; }
+article:nth-of-type(2n) { grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); }
+article:nth-of-type(2n) .picture { order: 1; box-shadow: -8px 8px 0 var(--ink); }
+.words { background: #fff; border: 3px solid var(--ink); box-shadow: inset 0 9px 0 var(--one); padding: 29px 24px 24px; font: 500 19px/1.6 system-ui, "Hiragino Sans", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic", sans-serif; overflow-wrap: anywhere; }
+article:nth-of-type(2n) .words { box-shadow: inset 0 9px 0 var(--two); }
+.words > * + * { margin-top: 14px; }
+.words a { color: var(--label); }
+blockquote { margin: 0; padding: 12px 16px; background: #fff0bd; font-weight: 700; }
+.nothing { max-width: 620px; margin: 0 auto; padding: 18vh 24px; font-size: 20px; line-height: 1.6; }
+.nothing h1 { font-size: 40px; line-height: 1.15; margin-bottom: 16px; }
+kbd { background: #fff; border: 2px solid var(--ink); border-radius: 5px; padding: 1px 7px; font: inherit; font-size: 17px; }
+
+/* A phone: the same things below each other, and the page numbers at the bottom. */
+@media (max-aspect-ratio: 1/1) {
+  html:has(.cover) { font-size: calc(100vw / 78); }
+  body { padding: 0 0 var(--bar); }
+  .front { display: block; min-height: 0; }
+  .pages, .pages:has([open]) { top: auto; right: 0; width: auto; max-height: 80vh; }
+  .pages { flex-direction: row; align-items: center; justify-content: space-between; }
+  .pages ol { display: none; }
+  .turn { display: flex; align-items: center; gap: 10px; }
+  .turn a { width: 48px; justify-content: center; font-size: 28px; background: #3a3a3a; }
+  .languages { display: flex; gap: 4px; margin: 0; }
+  .pages:has([open]) { flex-wrap: wrap; }
+  .pages:has([open]) ol { display: block; width: 100%; order: -2; }
+  .pages:has([open]) .issues { width: 100%; order: -1; }
+
+  .cover { width: auto; height: auto; min-height: calc(100vh - var(--bar)); padding: 3rem; display: flex; flex-direction: column; gap: 4rem; }
+  .cover .stripes { display: none; }
+  .cover > :not(.rays) { position: relative; inset: auto; }
+  .cover header { margin: -3rem -3rem 0; padding: 2rem 3rem 3rem; background: var(--one); }
+  .logo { position: static; display: block; width: 100%; }
+  .facts { position: static; flex-wrap: wrap; margin-top: 2rem; font-size: 3.1rem; }
+  .avatar { width: 100%; height: auto; max-height: 90rem; margin-bottom: -18rem; }
+  .shot { width: auto; margin: 2rem 1rem; }
+  .main { max-width: none; }
+  .main h1, :lang(ja) .main h1 { font-size: 7.4rem; }
+  .main p { font-size: 3.7rem; }
+  .left, :lang(ja) .left, .right { width: auto; gap: 5rem; }
+  .card .label { font-size: 3.4rem; margin: -2rem 0 1rem -2.6rem; }
+  .card h2, .right .card h2 { font-size: 4.8rem; -webkit-line-clamp: 4; }
+  .right:lang(ja) .card:not(.sideways) { writing-mode: horizontal-tb; display: block; width: auto; padding: 0 1.6rem 1.4rem; }
+  .right:lang(ja) .card:not(.sideways) .label { border: .3rem solid var(--ink); padding: .4rem 1.2rem; width: fit-content; height: auto; font-size: 3.4rem; line-height: inherit; margin: -2rem 0 1rem -2.6rem; }
+  .right:lang(ja) .card:not(.sideways) h2 { padding: 0; font-size: 4.8rem; }
+  dt { font-size: 3.4rem; } dd { font-size: 7rem; }
+
+  article, article:nth-of-type(2n) { grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 36px; padding: 0 16px; }
+  article:nth-of-type(2n) .picture { order: 0; box-shadow: 8px 8px 0 var(--ink); }
+  .picture { margin-right: 8px; }
+}
