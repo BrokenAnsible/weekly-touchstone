@@ -18,6 +18,7 @@
 - [Pictures and characters](use/characters.md)
 - [The Green Room](use/green-room.md)
 - [Stream live](use/stream.md)
+- [Your statistics](use/statistics.md)
 
 # Devices
 

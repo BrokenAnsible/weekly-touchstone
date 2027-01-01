@@ -8,7 +8,7 @@ use std::env;
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
 use ask::Terminal;
 use touchstone_capture::{
@@ -42,6 +42,7 @@ Using it:
                         part of a name, or a path
   clips [TAGS]          List clips, or only those with all of these tags, such as
                         \"Elden Ring, Boss Run\"
+  stats                 Open a page with your statistics, which only this computer can see
   log                   Show the newest events, such as recordings and clips";
 
 type Outcome = Result<ExitCode, Box<dyn Error>>;
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
         ["config", "init"] => config_init(),
         ["clips"] => clips(""),
         ["clips", tags @ ..] => clips(&tags.join(" ")),
+        ["stats"] => stats(),
         ["log"] => log(),
         ["streams"] => streams::list().map(|()| ExitCode::SUCCESS),
         ["streams", "add"] => {
@@ -186,6 +188,25 @@ fn log() -> Outcome {
         println!("{}  {:<19} {}", event.at, event.kind, event.stream);
         println!("    {}", event.payload);
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn stats() -> Outcome {
+    let log = default_log_path().ok_or("could not find your data folder")?;
+    touchstone_stats::serve(log, |address| {
+        println!("Your statistics are at {address}");
+        println!("Only this computer can open them. Press Ctrl+C here when you are done.");
+        let opener = match cfg!(windows) {
+            true => "explorer",
+            false => "xdg-open",
+        };
+        // Without one, the address is there to click.
+        let _ = Command::new(opener)
+            .arg(address)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 

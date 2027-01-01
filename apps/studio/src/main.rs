@@ -35,7 +35,9 @@ use placing::{Picked, PictureBox, Placed, Placing};
 use playlist::{Edited, PlaylistBox};
 use recorder::{Command, Progress, Recorder};
 use rune::tok::{self, type_};
-use rune::{AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, el, row, text};
+use rune::{
+    App, AppSpec, Chord, Color, Cx, El, KeyEvent, SurfaceFit, Tx, Waker, col, el, row, text,
+};
 use selector::Selector;
 use sound::Sound;
 use tag_box::{TagBox, Target};
@@ -1930,12 +1932,15 @@ fn give_pictures_back() {
 fn main() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     give_pictures_back();
-    rune::run(AppSpec {
+    let spec = AppSpec {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Weekly Touchstone", (960.0, 810.0), Studio::new, view)
-    });
+    };
+    App::new(spec)
+        .on_quit(|studio, _| studio.recorder.finish_live())
+        .run();
 }
 
 #[cfg(test)]

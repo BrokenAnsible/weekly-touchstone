@@ -32,6 +32,9 @@ const SLOW: usize = 256 * 1024;
 /// The key has to fit in a message with at most one cut in it.
 const LONGEST_KEY: usize = 120;
 const LAST_WORDS: Duration = Duration::from_secs(3);
+/// FFmpeg sends a message in one go. If the rest of a key is not here after this long, it was
+/// not a key.
+const WHOLE_MESSAGE: Duration = Duration::from_millis(200);
 const SHORTEST_KEY: usize = 8;
 /// A key shorter than this could turn up in the video by chance, so look for it only in the
 /// first messages.
@@ -76,12 +79,14 @@ impl Relay {
         if !(SHORTEST_KEY..=LONGEST_KEY).contains(&length) {
             return Err(io::Error::other("the stream key does not look like one"));
         }
+        let stand_in = std::iter::repeat_with(fastrand::alphanumeric);
+        Self::start_as(address, key, stand_in.take(length).collect())
+    }
+
+    fn start_as(address: Address, key: &Secret, stand_in: String) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let stand_in: String = std::iter::repeat_with(fastrand::alphanumeric)
-            .take(length)
-            .collect();
         let shared = Arc::new(Shared {
             phase: Mutex::new(Phase::Connecting),
             stop: AtomicBool::new(false),
@@ -325,6 +330,7 @@ fn carry(mut ffmpeg: TcpStream, to: &Address, mut swap: Swap, shared: &Shared) -
     let mut answer: Vec<u8> = Vec::new();
     let mut is_live = false;
     let mut moved_at = Instant::now();
+    let mut heard_at = Instant::now();
     let mut looked_at = Instant::now();
     let mut end = None;
     loop {
@@ -340,8 +346,11 @@ fn carry(mut ffmpeg: TcpStream, to: &Address, mut swap: Swap, shared: &Shared) -
             match receive(&mut ffmpeg, &mut buffer) {
                 Ok(Some(count)) => {
                     out.extend(swap.pass(&buffer[..count]));
+                    heard_at = Instant::now();
                     moved = true;
                 }
+                // It may be waiting for an answer to exactly what is being held.
+                Ok(None) if heard_at.elapsed() > WHOLE_MESSAGE => out.extend(swap.let_go()),
                 Ok(None) => {}
                 // FFmpeg is done. Whatever is left still goes out.
                 Err(_) if out.is_empty() => return Ok(()),
@@ -605,6 +614,31 @@ pub mod tests {
         std::env::temp_dir().join(format!("touchstone-live-{name}-{}.flv", std::process::id()))
     }
 
+    /// FFmpeg says something and waits for the answer. Whatever that ends with has to arrive.
+    #[test]
+    fn a_message_that_ends_like_a_key_begins_still_arrives() {
+        let service = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address {
+            secure: false,
+            host: "127.0.0.1".into(),
+            port: service.local_addr().unwrap().port(),
+            app: "live".into(),
+        };
+        let stand_in = "e-stand-in-for-the-key!!".to_string();
+        let relay = Relay::start_as(address, &Secret::new(KEY), stand_in).unwrap();
+        let mut ffmpeg = TcpStream::connect(("127.0.0.1", relay.port)).unwrap();
+        let (mut service, _) = service.accept().unwrap();
+        let wait = Some(Duration::from_secs(3));
+        service.set_read_timeout(wait).unwrap();
+        for message in [&b"publish live"[..], &b"publish live?e."[..]] {
+            ffmpeg.write_all(message).unwrap();
+            let mut got = vec![0; message.len()];
+            service.read_exact(&mut got).unwrap();
+            assert_eq!(got, message);
+        }
+        relay.stop();
+    }
+
     #[test]
     fn the_service_gets_the_key_and_the_stream() {
         for is_secure in [false, true] {
@@ -619,7 +653,14 @@ pub mod tests {
             let (live, picture, started) = start(url.clone());
             let stand_in = live.relay.stand_in.clone();
             #[cfg(target_os = "linux")]
-            assert_eq!(who_can_read(&stand_in), (1, 0));
+            {
+                // It takes a moment to start.
+                let asked = Instant::now();
+                while who_can_read(&stand_in).0 == 0 && asked.elapsed() < Duration::from_secs(3) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(who_can_read(&stand_in), (1, 0));
+            }
             let phases = feed(&live, &picture, started, 0.0, 6.0);
             assert_eq!(phases, [Phase::Connecting, Phase::Live], "{is_secure}");
             let (recording, relay) = live.split();

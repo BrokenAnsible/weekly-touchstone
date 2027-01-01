@@ -66,6 +66,12 @@ impl Swap {
         self.is_done = true;
     }
 
+    /// Returns what was waiting. Once nothing more comes, it was not the text after all, and
+    /// whoever gets it may be waiting for just that.
+    pub fn let_go(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
+    }
+
     /// Returns what can go on. The rest waits, because it may be the beginning of the text.
     pub fn pass(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.held.extend(bytes);
@@ -113,6 +119,15 @@ impl Swap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_only_looked_like_the_beginning_can_go_on() {
+        let mut swap = Swap::new("abcdef", "KEYKEY");
+        assert_eq!(swap.pass(b"..live a"), b"..live ");
+        assert_eq!(swap.let_go(), b"a");
+        assert_eq!(swap.pass(b"..abcdef"), b"..KEYKEY");
+        assert!(swap.let_go().is_empty());
+    }
 
     #[test]
     fn it_is_found_wherever_it_is_cut() {

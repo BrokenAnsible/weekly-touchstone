@@ -84,6 +84,7 @@ Each part is its own library, and the two apps on top are thin.
 | `crates/curtain` | The Green Room and its commercials |
 | `crates/character` | Characters that talk along |
 | `crates/live` | Streaming, and the connection that keeps the key safe |
+| `crates/stats` | The page with your statistics, which uses [HTMX](https://htmx.org) |
 | `crates/secrets` | The system's password store |
 | `crates/media` | Finding, installing and running FFmpeg |
 | `crates/log` | The event log and background jobs |

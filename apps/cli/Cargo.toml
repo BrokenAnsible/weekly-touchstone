@@ -15,3 +15,4 @@ touchstone-log = { version = "0.1.0", path = "../../crates/log" }
 touchstone-media = { version = "0.1.0", path = "../../crates/media" }
 touchstone-record = { version = "0.1.0", path = "../../crates/record" }
 touchstone-secrets = { version = "0.1.0", path = "../../crates/secrets" }
+touchstone-stats = { version = "0.1.0", path = "../../crates/stats" }

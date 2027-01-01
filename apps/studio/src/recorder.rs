@@ -37,6 +37,9 @@ use crate::voice::YOURS;
 /// How often to check that a recording is still healthy.
 /// How far back the numbers of a stream go.
 const LOOK_BACK: Duration = Duration::from_secs(5);
+/// How often a stream is written down while it is on. If the app is cut off, this much at
+/// most is missing from the history.
+const REPORT_EVERY: Duration = Duration::from_secs(60);
 /// A connection this slow within that time is worth a word.
 const ENOUGH_TO_SEE: Duration = Duration::from_millis(500);
 const CHECK_EVERY: Duration = Duration::from_millis(500);
@@ -257,6 +260,18 @@ impl Recorder {
         self.live.lock().unwrap().clone()
     }
 
+    /// Ends the stream when the app closes, and waits a moment for it to be written down.
+    pub fn finish_live(&self) {
+        if self.live().is_none() {
+            return;
+        }
+        self.send(Command::EndLive(Instant::now()));
+        let started = Instant::now();
+        while self.live().is_some() && started.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Sources cannot change in the middle of a recording or a stream.
     pub fn is_busy(&self) -> bool {
         self.progress().is_some() || self.live().is_some()
@@ -327,6 +342,10 @@ struct Show {
     relay: Relay,
     /// The last few looks at it, oldest first.
     looks: VecDeque<Look>,
+    /// When the service first took it.
+    connected: Option<Instant>,
+    /// When it was last written down, and how much had been sent by then.
+    reported: (Instant, u64),
 }
 
 /// What there was so far at one moment.
@@ -338,16 +357,29 @@ struct Look {
 }
 
 impl Show {
+    /// How it went in the last minute, if that has passed.
+    fn report(&mut self, now: Instant) -> Option<Value> {
+        let (since, before) = self.reported;
+        let gone = now.saturating_duration_since(since);
+        if gone < REPORT_EVERY {
+            return None;
+        }
+        let bytes = self.relay.traffic().bytes;
+        self.reported = (now, bytes);
+        Some(json!({
+            "service": self.service,
+            "seconds": now.saturating_duration_since(self.started).as_secs(),
+            "bytes": bytes,
+            "kbps": average_kbps(bytes - before, gone),
+        }))
+    }
+
     fn kbps(&self) -> u32 {
         let (Some(first), Some(last)) = (self.looks.front(), self.looks.back()) else {
             return 0;
         };
-        let seconds = last.at.duration_since(first.at).as_secs_f64();
         let bytes = last.traffic.bytes - first.traffic.bytes;
-        match seconds > 0.9 {
-            true => (bytes as f64 * 8.0 / 1000.0 / seconds) as u32,
-            false => 0,
-        }
+        average_kbps(bytes, last.at.duration_since(first.at))
     }
 
     fn trouble(&self) -> Option<Trouble> {
@@ -356,6 +388,15 @@ impl Show {
             return Some(Trouble::Connection);
         }
         (last.filled > first.filled).then_some(Trouble::Device)
+    }
+}
+
+/// Thousands of bits per second. Over less than a second it would say little.
+fn average_kbps(bytes: u64, time: Duration) -> u32 {
+    let seconds = time.as_secs_f64();
+    match seconds > 0.9 {
+        true => (bytes as f64 * 8.0 / 1000.0 / seconds) as u32,
+        false => 0,
     }
 }
 
@@ -744,7 +785,16 @@ impl Worker {
             }
         }
         self.show_live();
+        if let Some(details) = self.live.as_mut().and_then(|show| show.report(now)) {
+            // Only for the history of streams, so a recording does not get it as well.
+            self.activity.note(&self.log, "live.progress", &details)?;
+        }
         if is_new {
+            if phase == Phase::Live
+                && let Some(show) = &mut self.live
+            {
+                show.connected.get_or_insert(now);
+            }
             let kind = match phase {
                 Phase::Live => "live.connected",
                 _ => "live.lost",
@@ -798,13 +848,23 @@ impl Worker {
             sound_rate,
         });
         // Never the key.
-        self.note("live.started", json!({ "service": service.name }), at)?;
+        let details = json!({
+            "service": service.name,
+            "source": self.selector.source().map(|source| source.name),
+            "height": self.config.live.height,
+            "fps": self.config.live.fps,
+            "bitrate": self.config.live.bitrate,
+            "encoder": self.encoder.name(),
+        });
+        self.note("live.started", details, at)?;
         self.live = Some(Show {
             service: service.name.clone(),
             started: at,
             phase: Phase::Connecting,
             relay,
             looks: VecDeque::new(),
+            connected: None,
+            reported: (at, 0),
         });
         self.show_live();
         Ok(())
@@ -815,18 +875,24 @@ impl Worker {
         let (Some(show), Some(rolling)) = (self.live.take(), self.feed.tape.take_live()) else {
             return Ok(());
         };
-        self.show_live();
         let seconds = at.saturating_duration_since(show.started).as_secs();
         let behind = rolling.recording.behind();
         let traffic = show.relay.traffic();
         let slow = traffic.slow.as_secs();
         let silent = (behind.filled as f64 / self.feed.fps().unwrap_or(60.0)) as u64;
+        let average = show
+            .connected
+            .map(|connected| average_kbps(traffic.bytes, at.saturating_duration_since(connected)));
         let details = json!({
             "service": show.service, "seconds": seconds, "lost": behind.lost, "why": why,
             "megabytes": traffic.bytes / 1_000_000,
+            "bytes": traffic.bytes, "average_kbps": average,
             "connection_slow_seconds": slow, "device_silent_seconds": silent,
         });
-        self.note("live.ended", details, at)?;
+        let noted = self.note("live.ended", details, at);
+        // Only now, because whoever waits for the end wants it written down.
+        self.show_live();
+        noted?;
         self.news.say(match why {
             None if slow > 0 => format!(
                 "The stream to {} has ended. Your connection was too slow for {slow} s of it",

@@ -15,4 +15,5 @@ Run these in a terminal, as `touchstone <command>`.
 | `screenshot [SOURCE]` | Save one picture without opening the app |
 | `config` | Check your settings |
 | `config init` | Write a settings file |
+| `stats` | Open a page with [your statistics](../use/statistics.md) |
 | `log` | Show the newest events |
