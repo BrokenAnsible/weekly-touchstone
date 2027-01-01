@@ -8,6 +8,8 @@ saved or sent unless someone asks for it.
 - **Record while streaming.** A choice in the "Go live?" list, off by default and remembered in the
   log. Ending the stream also stops a recording that it started, but not one started with `R`. If
   the connection drops, the recording goes on.
+- **Viewers on Twitch, YouTube and Kick**, like on Rumble. Each needs a sign-in of its own.
+- **Chat in the window**, without saving it.
 - **Title and game from the tags**, for services that allow it.
 
 ## Capturing
@@ -30,7 +32,9 @@ saved or sent unless someone asks for it.
 
 ## Magazine
 
-- Issues with covers and reviews, made from your own screenshots, as a website and an EPUB.
+- Issues with covers and reviews, made from your own screenshots, as a website. The magazine is a
+  folder of its own, outside this project. The app starts an issue, shows it and publishes it. An
+  EPUB may come later.
 - A commercial for each new issue in the Green Room.
 - An AI editor that asks questions and helps with the words. Opinions and scores stay yours.
 

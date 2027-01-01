@@ -15,6 +15,8 @@ touchstone streams add
 
 It asks where you want to stream to, and for the key. The key stays invisible while you paste it.
 
+**On Rumble**, create a **static stream key**. The ordinary ones may only work for one stream.
+
 > **Never show your stream key to anyone.** Whoever has it can stream as you. If it gets out, reset
 > it on the website and add it again.
 >
@@ -47,6 +49,25 @@ To end it, press `Shift+L` again and then `Enter`.
 | *your connection is too slow* | Your upload cannot keep up. Use a cable, or [send less](#send-more-or-less) |
 | *your device paused* | The device sent no picture for a moment. Some do that when the screen is black. The last picture stays until it is back |
 | **NOT LIVE** | The connection was lost. It keeps trying to get back |
+
+## See how many people are watching
+
+This works with **Rumble** for now. It needs one more thing from Rumble, next to your stream key:
+
+1. Go to [your Live Stream API page](https://rumble.com/account/livestream-api) and copy the URL.
+2. Run this, and paste it:
+
+```sh
+touchstone streams viewers
+```
+
+It says right away whether it works. From then on the live line shows how many people are watching,
+and [your statistics](statistics.md) keep count of viewers, likes and followers. Chat is never saved.
+
+> **That URL is as private as your stream key.** It is kept in the same safe place. If it gets out,
+> reset it on that same page and run the command again.
+
+If it says *viewers not known*, Rumble does not answer. Your stream is fine, and it keeps trying.
 
 ## Record at the same time
 

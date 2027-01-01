@@ -42,7 +42,37 @@ pub struct Stream {
     pub lost_pictures: i64,
     /// The average of each minute, and when it ended, in seconds from the start.
     pub minutes: Vec<(i64, i64)>,
+    /// How many people were watching, if the service said so.
+    pub viewers: Vec<(i64, i64)>,
+    pub likes: Option<i64>,
+    /// The first and the last count of followers.
+    pub followers: Option<(i64, i64)>,
     pub ending: Ending,
+}
+
+impl Stream {
+    /// To one digit behind the point, because with few viewers that matters.
+    pub fn average_viewers(&self) -> Option<f64> {
+        let sum: i64 = self.viewers.iter().map(|(_, count)| count).sum();
+        let average = sum as f64 / self.viewers.len() as f64;
+        (!self.viewers.is_empty()).then(|| (average * 10.0).round() / 10.0)
+    }
+
+    pub fn most_viewers(&self) -> Option<i64> {
+        self.viewers.iter().map(|(_, count)| *count).max()
+    }
+
+    fn note_audience(&mut self, event: &Event) {
+        let number = |key: &str| event.payload[key].as_i64();
+        if let Some(watching) = number("watching") {
+            self.viewers.push((self.seconds, watching));
+        }
+        self.likes = number("likes").or(self.likes);
+        if let Some(now) = number("followers") {
+            let first = self.followers.map_or(now, |(first, _)| first);
+            self.followers = Some((first, now));
+        }
+    }
 }
 
 /// Every stream in the log, oldest first.
@@ -109,6 +139,7 @@ fn read_run(events: &[Event], now: Timestamp, found: &mut Vec<Stream>) {
                 if let Some(kbps) = number("kbps") {
                     stream.minutes.push((stream.seconds, kbps));
                 }
+                stream.note_audience(event);
                 progress.heard = at;
             }
             ("live.ended", Some(_)) => {
@@ -124,6 +155,7 @@ fn read_run(events: &[Event], now: Timestamp, found: &mut Vec<Stream>) {
                 stream.lost_pictures = number("lost").unwrap_or(0);
                 stream.average_kbps =
                     number("average_kbps").or_else(|| average(stream.bytes, progress.on, at));
+                stream.note_audience(event);
                 stream.ending = match event.payload["why"].as_str() {
                     Some(why) => Ending::Failed(why.into()),
                     None => Ending::Chosen,
@@ -164,6 +196,9 @@ fn start(event: &Event, at: Timestamp, tags: &[String]) -> Stream {
         silent_seconds: 0,
         lost_pictures: 0,
         minutes: Vec::new(),
+        viewers: Vec::new(),
+        likes: None,
+        followers: None,
         ending: Ending::CutOff,
     }
 }
@@ -265,6 +300,34 @@ mod tests {
         assert_eq!(cut.ending, Ending::CutOff);
         assert_eq!((cut.seconds, cut.average_kbps), (120, Some(4000)));
         assert_eq!(cut.minutes, [(60, 4000), (120, 4000)]);
+    }
+
+    #[test]
+    fn viewers_and_new_followers_are_counted() {
+        let minute = |seq, watching: Option<i64>, followers| {
+            let details = json!({
+                "seconds": seq * 60, "bytes": 1, "kbps": 1,
+                "watching": watching, "likes": 3, "followers": followers,
+            });
+            event(seq, "live.progress", seq, details)
+        };
+        let events = [
+            event(1, "live.started", 1, json!({ "service": "Rumble" })),
+            minute(2, None, Some(10)),
+            minute(3, Some(1), Some(10)),
+            minute(4, Some(4), None),
+            event(
+                5,
+                "live.ended",
+                5,
+                json!({ "seconds": 290, "watching": 3, "followers": 12 }),
+            ),
+        ];
+        let stream = &read(&events, 9)[0];
+        assert_eq!(stream.viewers, [(180, 1), (240, 4), (290, 3)]);
+        assert_eq!(stream.average_viewers(), Some(2.7));
+        assert_eq!(stream.most_viewers(), Some(4));
+        assert_eq!((stream.followers, stream.likes), (Some((10, 12)), Some(3)));
     }
 
     #[test]

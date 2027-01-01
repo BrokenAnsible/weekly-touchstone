@@ -5,7 +5,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 use touchstone_library::default_log_path;
-use touchstone_live::{Address, KNOWN, Service, last_used, saved};
+use touchstone_live::{Address, AudienceAddress, KNOWN, Service, last_used, saved};
 use touchstone_log::EventLog;
 use touchstone_secrets::{Secret, SecretStore, System};
 
@@ -52,7 +52,7 @@ pub fn add(ask: &mut impl Ask, key: impl Fn(&str) -> std::io::Result<String>) ->
     for (n, (name, _)) in KNOWN.iter().enumerate() {
         println!("  {}  {name}", n + 1);
     }
-    println!("  or type another name, such as Kick or Rumble");
+    println!("  or type another name, such as Kick");
     let answer = ask.line("Service: ");
     let known = answer
         .parse::<usize>()
@@ -88,7 +88,61 @@ pub fn add(ask: &mut impl Ask, key: impl Fn(&str) -> std::io::Result<String>) ->
         "\nSaved {}. The key is in your system's password store.",
         service.name
     );
-    println!("To stream, press Shift+L in the studio.");
+    if service.has_audience() {
+        println!(
+            "\n{} can also say how many people are watching.",
+            service.name
+        );
+        explain_audience();
+        println!("Or press Enter to skip this.");
+        let typed = key("Live Stream API URL (it stays invisible): ")?;
+        if !typed.trim().is_empty()
+            && let Err(error) = save_audience(&service, &typed)
+        {
+            println!("That did not work: {error}");
+            println!("To try again, run: touchstone streams viewers");
+        }
+    }
+    println!("\nTo stream, press Shift+L in the studio.");
+    Ok(())
+}
+
+fn explain_audience() {
+    println!("Copy your Live Stream API URL from https://rumble.com/account/livestream-api");
+    println!("It is as private as your stream key.");
+}
+
+/// Sets up seeing how many people are watching.
+pub fn viewers(key: impl Fn(&str) -> std::io::Result<String>) -> Outcome {
+    let services = saved(&open()?)?;
+    let service = services.iter().find(|service| service.has_audience());
+    let Some(service) = service else {
+        println!("This only works with Rumble for now, which you have not added yet.");
+        println!("To add it, run: touchstone streams add");
+        return Ok(());
+    };
+    explain_audience();
+    let typed = key("Live Stream API URL (it stays invisible): ")?;
+    if typed.trim().is_empty() {
+        println!("Nothing was changed.");
+        return Ok(());
+    }
+    save_audience(service, &typed)
+}
+
+/// Only keeps it if it works.
+fn save_audience(service: &Service, typed: &str) -> Outcome {
+    let address = AudienceAddress::parse(typed)?;
+    println!("Trying it...");
+    let found = address.ask()?;
+    System.save_for_sure(&service.audience_secret_name(), address.secret())?;
+    let followers = match found.followers {
+        Some(1) => "1 follower".into(),
+        Some(count) => format!("{count} followers"),
+        None => "your channel".into(),
+    };
+    println!("It works: {followers} on {}.", service.name);
+    println!("It is in your system's password store. You see your viewers when you are live.");
     Ok(())
 }
 
@@ -100,6 +154,7 @@ pub fn remove(name: &str) -> Outcome {
         .find(|service| service.name.eq_ignore_ascii_case(name))
         .ok_or_else(|| format!("there is no service called {name}"))?;
     System.remove(&service.secret_name())?;
+    System.remove(&service.audience_secret_name())?;
     note(
         &log,
         "stream_service.removed",

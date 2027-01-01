@@ -157,6 +157,10 @@ fn over_time(totals: &Totals) -> Html {
 fn streams(history: &History, filter: &Filter, totals: &Totals, all: bool) -> Html {
     let count = totals.streams.len();
     let shown = if all { count } else { count.min(FIRST) };
+    let has_viewers = totals
+        .streams
+        .iter()
+        .any(|stream| !stream.viewers.is_empty());
     html! {
         section {
             h2 { "Streams" }
@@ -195,10 +199,11 @@ fn streams(history: &History, filter: &Filter, totals: &Totals, all: bool) -> Ht
                 div.scroll { table {
                     thead { tr {
                         th { "When" } th { "Service" } th.n { "Length" } th.n { "Average speed" }
+                        @if has_viewers { th.n { "Viewers" } }
                         th { "Tags" } th { "How it went" } th {}
                     } }
                     tbody {
-                        @for stream in &totals.streams[..shown] { (row(history, stream)) }
+                        @for stream in &totals.streams[..shown] { (row(history, stream, has_viewers)) }
                     }
                 } }
                 @if shown < count {
@@ -209,7 +214,7 @@ fn streams(history: &History, filter: &Filter, totals: &Totals, all: bool) -> Ht
     }
 }
 
-fn row(history: &History, stream: &Stream) -> Html {
+fn row(history: &History, stream: &Stream, has_viewers: bool) -> Html {
     let place = format!("stream-{}", stream.id);
     html! {
         tr {
@@ -217,6 +222,9 @@ fn row(history: &History, stream: &Stream) -> Html {
             td { (stream.service) }
             td.n { (length(stream.seconds)) }
             td.n { (kbps(stream.average_kbps)) }
+            @if has_viewers {
+                td.n { @if let Some(average) = stream.average_viewers() { (average) } }
+            }
             td.wide { (stream.tags.join(", ")) }
             td.wide { (how_it_went(stream)) }
             td {
@@ -224,7 +232,7 @@ fn row(history: &History, stream: &Stream) -> Html {
                     hx-target=(format!("#{place}")) { "Details" }
             }
         }
-        tr { td #(place) colspan="7" {} }
+        tr { td #(place) colspan="8" {} }
     }
 }
 
@@ -279,11 +287,22 @@ pub fn details(stream: &Stream) -> Html {
                 span { span.quiet { "Slowest minute " } (kbps(Some(least))) }
                 span { span.quiet { "Fastest minute " } (kbps(Some(most))) }
             }
+            @if let Some((average, most)) = stream.average_viewers().zip(stream.most_viewers()) {
+                span { span.quiet { "Viewers " } (average) " on average, " (most) " at most" }
+            }
+            @if let Some(likes) = stream.likes { span { span.quiet { "Likes " } (likes) } }
+            @if let Some((before, after)) = stream.followers {
+                span { span.quiet { "Followers " } (after) " (" (format!("{:+}", after - before)) ")" }
+            }
             a href="/" hx-get="/close" hx-target=(format!("#stream-{}", stream.id)) { "Close" }
         }
         @if stream.minutes.len() > 1 {
             p.quiet { "Speed in each minute, in kbit/s" }
             div.scroll { (chart::speed(stream)) }
+            @if stream.viewers.len() > 1 {
+                p.quiet { "People watching" }
+                div.scroll { (chart::viewers(stream)) }
+            }
         } @else if stream.height.is_none() {
             p.quiet { "This stream is from before the speed of each minute was saved." }
         } @else {

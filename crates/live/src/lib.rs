@@ -1,5 +1,6 @@
 //! Sends what is recorded to a streaming service. Always to one at a time.
 
+mod audience;
 mod relay;
 mod service;
 mod swap;
@@ -13,6 +14,7 @@ pub use touchstone_record::Quality;
 use touchstone_record::{Output, Recording};
 use touchstone_secrets::Secret;
 
+pub use audience::{Audience, AudienceAddress, Viewers, Watcher};
 pub use relay::{Phase, Relay, Traffic};
 pub use service::{Address, KNOWN, Service, last_used, saved};
 

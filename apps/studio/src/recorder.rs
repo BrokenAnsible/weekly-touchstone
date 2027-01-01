@@ -19,7 +19,9 @@ use touchstone_cover::Showing;
 use touchstone_library::{
     Activity, ClipMusic, Kind, Session, Span, default_log_path, log_screenshot, reuse_spelling,
 };
-use touchstone_live::{Broadcast, Phase, Quality, Relay, Service, Traffic};
+use touchstone_live::{
+    AudienceAddress, Broadcast, Phase, Quality, Relay, Service, Traffic, Viewers, Watcher,
+};
 use touchstone_log::EventLog;
 use touchstone_media::{Encoder, video_duration_ms};
 use touchstone_music::{Happened, Heard};
@@ -78,7 +80,8 @@ pub enum Command {
     /// The source with this name got another volume at this moment.
     Volume(String, u8, Instant),
     /// Stream to this service. The key comes from the password store.
-    GoLive(Service, Secret, Instant),
+    /// With where to ask who is watching, if that was set up.
+    GoLive(Service, Secret, Option<AudienceAddress>, Instant),
     EndLive(Instant),
     /// You went on (`true`) or off the air at this moment.
     Mic(bool, Instant),
@@ -120,6 +123,7 @@ pub struct LiveProgress {
     /// What went out lately, in thousands of bits per second.
     pub kbps: u32,
     pub trouble: Option<Trouble>,
+    pub viewers: Viewers,
 }
 
 /// Why viewers may see a stream stand still.
@@ -346,6 +350,7 @@ struct Show {
     connected: Option<Instant>,
     /// When it was last written down, and how much had been sent by then.
     reported: (Instant, u64),
+    watcher: Option<Watcher>,
 }
 
 /// What there was so far at one moment.
@@ -371,7 +376,15 @@ impl Show {
             "seconds": now.saturating_duration_since(self.started).as_secs(),
             "bytes": bytes,
             "kbps": average_kbps(bytes - before, gone),
+            "watching": self.viewers().audience().watching,
+            "likes": self.viewers().audience().likes,
+            "followers": self.viewers().audience().followers,
         }))
+    }
+
+    fn viewers(&self) -> Viewers {
+        let watcher = self.watcher.as_ref();
+        watcher.map(Watcher::viewers).unwrap_or_default()
     }
 
     fn kbps(&self) -> u32 {
@@ -573,7 +586,7 @@ impl Worker {
             Command::Mood(character, mood, at) => {
                 self.note("mood.chosen", mood_details(&character, &mood), at)
             }
-            Command::GoLive(service, key, at) => self.go_live(&service, &key, at),
+            Command::GoLive(service, key, viewers, at) => self.go_live(&service, &key, viewers, at),
             Command::EndLive(at) => self.end_live(None, at),
             Command::Mic(on, at) => {
                 let source = self.selector.source().map(|source| source.name);
@@ -811,10 +824,17 @@ impl Worker {
             phase: show.phase.clone(),
             kbps: show.kbps(),
             trouble: show.trouble(),
+            viewers: show.viewers(),
         });
     }
 
-    fn go_live(&mut self, service: &Service, key: &Secret, at: Instant) -> Outcome {
+    fn go_live(
+        &mut self,
+        service: &Service,
+        key: &Secret,
+        viewers: Option<AudienceAddress>,
+        at: Instant,
+    ) -> Outcome {
         if self.live.is_some() {
             self.news.say("You are live already");
             return Ok(());
@@ -865,6 +885,7 @@ impl Worker {
             looks: VecDeque::new(),
             connected: None,
             reported: (at, 0),
+            watcher: viewers.map(Watcher::start),
         });
         self.show_live();
         Ok(())
@@ -880,6 +901,7 @@ impl Worker {
         let traffic = show.relay.traffic();
         let slow = traffic.slow.as_secs();
         let silent = (behind.filled as f64 / self.feed.fps().unwrap_or(60.0)) as u64;
+        let audience = show.viewers().audience();
         let average = show
             .connected
             .map(|connected| average_kbps(traffic.bytes, at.saturating_duration_since(connected)));
@@ -888,6 +910,8 @@ impl Worker {
             "megabytes": traffic.bytes / 1_000_000,
             "bytes": traffic.bytes, "average_kbps": average,
             "connection_slow_seconds": slow, "device_silent_seconds": silent,
+            "watching": audience.watching, "likes": audience.likes,
+            "followers": audience.followers,
         });
         let noted = self.note("live.ended", details, at);
         // Only now, because whoever waits for the end wants it written down.

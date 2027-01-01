@@ -24,9 +24,10 @@ The page does not change by itself. Reload it to see what is new.
 ## Your streams
 
 Each stream shows how long it was, its average speed and how it went. Click **Details** to see the
-speed of every minute.
+speed of every minute. On Rumble you can also see
+[how many people were watching](stream.md#see-how-many-people-are-watching).
 
-![A stream that was too slow for a few minutes](../images/stream-details.png)
+![The speed of a stream, and how many people were watching](../images/stream-details.png)
 
 | It says | What it means |
 |---|---|
@@ -41,4 +42,5 @@ Streams from older versions of the app have an average, but no speed for each mi
 
 ## What is not in it
 
-The app does not know how many people watched. Look for that on the website of your service.
+Only Rumble tells the app how many people are watching. For the others, look on the website of your
+service.

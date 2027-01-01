@@ -45,6 +45,7 @@ svg text { fill: var(--quiet); font-size: 11px; }
 .one { fill: var(--one); }
 .two { fill: var(--two); }
 .path { fill: none; stroke: var(--one); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.second .path { stroke: var(--two); }
 .goal { stroke: var(--quiet); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .hit rect.area { fill: transparent; }
 .hit .tip { visibility: hidden; }
@@ -52,6 +53,7 @@ svg text { fill: var(--quiet); font-size: 11px; }
 .tip .cross { stroke: var(--quiet); stroke-width: 1; }
 .tip .back { fill: var(--surface); stroke: var(--line); }
 .tip .dot { fill: var(--one); stroke: var(--surface); stroke-width: 2; }
+.second .tip .dot { fill: var(--two); }
 .tip text { fill: var(--text); }
 .legend { display: flex; gap: 16px; margin-bottom: 8px; font-size: 13px; color: var(--quiet); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }

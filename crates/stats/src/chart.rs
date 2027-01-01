@@ -58,52 +58,72 @@ pub fn time(buckets: &[Bucket]) -> Html {
 
 /// A line with the speed of each minute, and what was asked for.
 pub fn speed(stream: &Stream) -> Html {
+    let goal = stream.bitrate.filter(|goal| *goal > 0);
+    line(
+        &stream.minutes,
+        "Speed in each minute",
+        "",
+        goal,
+        &|speed| kbps(Some(speed)),
+    )
+}
+
+/// A line with how many people were watching.
+pub fn viewers(stream: &Stream) -> Html {
+    let words = |count: i64| format!("{} watching", thousands(count));
+    line(&stream.viewers, "People watching", "second", None, &words)
+}
+
+/// A line through values over time, in seconds from the start.
+fn line(
+    points: &[(i64, i64)],
+    about: &str,
+    class: &str,
+    goal: Option<i64>,
+    words: &dyn Fn(i64) -> String,
+) -> Html {
     const HEIGHT: f64 = 140.0;
-    let most = stream.minutes.iter().map(|(_, kbps)| *kbps).max();
-    let goal = stream.bitrate.unwrap_or(0);
-    let step = clean_step(most.unwrap_or(0).max(goal).max(1) as f64);
-    let top = (most.unwrap_or(0).max(goal).max(1) as f64 / step).ceil() * step;
-    let end = stream.minutes.last().map_or(1, |last| last.0).max(1) as f64;
-    let first = stream.minutes.first().map_or(0, |first| first.0) as f64;
-    let span = (end - first).max(1.0);
-    let x = |second: i64| LEFT + 8.0 + (WIDTH - LEFT - 16.0) * (second as f64 - first) / span;
-    let y = |kbps: f64| TOP + HEIGHT * (1.0 - kbps / top);
-    let points: Vec<String> = stream
-        .minutes
+    let most = points.iter().map(|(_, value)| *value).chain(goal).max();
+    let most = most.unwrap_or(0).max(1) as f64;
+    let step = clean_step(most);
+    let top = (most / step).ceil() * step;
+    let first = points.first().map_or(0, |first| first.0);
+    let last = points.last().map_or(1, |last| last.0);
+    let span = (last - first).max(1) as f64;
+    let x = |second: i64| LEFT + 8.0 + (WIDTH - LEFT - 16.0) * (second - first) as f64 / span;
+    let y = |value: i64| TOP + HEIGHT * (1.0 - value as f64 / top);
+    let path: Vec<String> = points
         .iter()
-        .map(|(second, kbps)| format!("{:.1},{:.1}", x(*second), y(*kbps as f64)))
+        .map(|(second, value)| format!("{:.1},{:.1}", x(*second), y(*value)))
         .collect();
-    let slot = (WIDTH - LEFT - 16.0) / (stream.minutes.len().max(2) - 1) as f64;
+    let slot = (WIDTH - LEFT - 16.0) / (points.len().max(2) - 1) as f64;
     html! {
-        svg viewBox=(format!("0 0 {WIDTH} {}", TOP + HEIGHT + 24.0)) role="img"
-            aria-label="Speed in each minute" {
-            @for line in 0..=(top / step).round() as usize {
-                @let value = line as f64 * step;
+        svg class=(class) viewBox=(format!("0 0 {WIDTH} {}", TOP + HEIGHT + 24.0)) role="img"
+            aria-label=(about) {
+            @for line in 0..=(top / step).round() as i64 {
+                @let value = line * step as i64;
                 line.grid x1=(LEFT) x2=(WIDTH) y1=(y(value)) y2=(y(value)) {}
-                text x=(LEFT - 8.0) y=(y(value) + 4.0) text-anchor="end" { (thousands(value as i64)) }
+                text x=(LEFT - 8.0) y=(y(value) + 4.0) text-anchor="end" { (thousands(value)) }
             }
-            @if goal > 0 {
-                line.goal x1=(LEFT) x2=(WIDTH) y1=(y(goal as f64)) y2=(y(goal as f64)) {}
-                text x=(WIDTH) y=(y(goal as f64) + 14.0) text-anchor="end" {
+            @if let Some(goal) = goal {
+                line.goal x1=(LEFT) x2=(WIDTH) y1=(y(goal)) y2=(y(goal)) {}
+                text x=(WIDTH) y=(y(goal) + 14.0) text-anchor="end" {
                     "picture set to " (thousands(goal))
                 }
             }
-            polyline.path points=(points.join(" ")) {}
-            @for (second, speed) in &stream.minutes {
+            polyline.path points=(path.join(" ")) {}
+            @for (second, value) in points {
                 g.hit {
                     rect.area x=(x(*second) - slot / 2.0) y=(TOP) width=(slot) height=(HEIGHT) {}
                     g.tip {
                         line.cross x1=(x(*second)) x2=(x(*second)) y1=(TOP) y2=(TOP + HEIGHT) {}
-                        circle.dot cx=(x(*second)) cy=(y(*speed as f64)) r="5" {}
+                        circle.dot cx=(x(*second)) cy=(y(*value)) r="5" {}
                     }
-                    (label(x(*second), &[
-                        &format!("{} in", length(*second)),
-                        &kbps(Some(*speed)),
-                    ]))
+                    (label(x(*second), &[&format!("{} in", length(*second)), &words(*value)]))
                 }
             }
-            text x=(LEFT + 8.0) y=(TOP + HEIGHT + 17.0) { (length(first as i64)) }
-            text x=(WIDTH) y=(TOP + HEIGHT + 17.0) text-anchor="end" { (length(end as i64)) }
+            text x=(LEFT + 8.0) y=(TOP + HEIGHT + 17.0) { (length(first)) }
+            text x=(WIDTH) y=(TOP + HEIGHT + 17.0) text-anchor="end" { (length(last)) }
         }
     }
 }

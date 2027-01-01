@@ -35,6 +35,7 @@ Getting ready:
 Streaming:
   streams               List the services you can stream to
   streams add           Add one, or change its key. Keys go to your system's password store
+  streams viewers       Also see how many people are watching, on Rumble
   streams remove NAME   Forget one and its key
 
 Using it:
@@ -69,6 +70,10 @@ fn main() -> ExitCode {
         ["streams", "add"] => {
             let key = |question: &str| rpassword::prompt_password(question);
             streams::add(&mut Terminal::new(), key).map(|()| ExitCode::SUCCESS)
+        }
+        ["streams", "viewers"] => {
+            let key = |question: &str| rpassword::prompt_password(question);
+            streams::viewers(key).map(|()| ExitCode::SUCCESS)
         }
         ["streams", "remove", name @ ..] if !name.is_empty() => {
             streams::remove(&name.join(" ")).map(|()| ExitCode::SUCCESS)

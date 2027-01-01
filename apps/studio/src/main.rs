@@ -47,7 +47,7 @@ use touchstone_core::{Config, Keys, MusicMode};
 use touchstone_cover::{Cover, Part, Showing};
 use touchstone_curtain::{Spot, intro_of, intro_seconds, videos};
 use touchstone_library::Kind;
-use touchstone_live::{Phase, Service};
+use touchstone_live::{AudienceAddress, Phase, Service, Viewers};
 use touchstone_log::EventLog;
 use touchstone_media::audio_tracks;
 use touchstone_music::{Deck, Playing, title};
@@ -425,7 +425,14 @@ impl Studio {
         thread::spawn(move || match System.find(&service.secret_name()) {
             Ok(Some(key)) => {
                 news.say(format!("Connecting to {}...", service.name));
-                recorder.send(Command::GoLive(service, key, Instant::now()));
+                // Without it the stream is just as good, so a problem with it stops nothing.
+                let address = match service.has_audience() {
+                    true => System.find(&service.audience_secret_name()),
+                    false => Ok(None),
+                };
+                let address = address.ok().flatten();
+                let address = address.and_then(|found| AudienceAddress::parse(found.reveal()).ok());
+                recorder.send(Command::GoLive(service, key, address, Instant::now()));
             }
             Ok(None) => news.say(format!(
                 "The key for {} is gone. Run: touchstone streams add",
@@ -1551,7 +1558,15 @@ fn describe_live(live: &recorder::LiveProgress, now: Instant) -> String {
                 Some(recorder::Trouble::Connection) => "   your connection is too slow",
                 Some(recorder::Trouble::Device) => "   your device paused, so the picture stays",
             };
-            format!("{}   {clock}{speed}{trouble}", live.service)
+            let viewers = match live.viewers {
+                Viewers::Waiting => String::new(),
+                Viewers::Unknown => "   viewers not known".into(),
+                Viewers::Known(audience) => match audience.watching {
+                    Some(count) => format!("   {count} watching"),
+                    None => String::new(),
+                },
+            };
+            format!("{}   {clock}{speed}{viewers}{trouble}", live.service)
         }
         Phase::Lost(reason) => format!("{}   {clock}   trying to get back: {reason}", live.service),
         Phase::Connecting | Phase::Refused(_) => live.service.clone(),

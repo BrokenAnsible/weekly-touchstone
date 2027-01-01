@@ -5,12 +5,13 @@ use std::io;
 use touchstone_log::EventLog;
 
 /// Where to send a stream for well known ones. The others say so next to the key.
-pub const KNOWN: [(&str, &str); 3] = [
+pub const KNOWN: [(&str, &str); 4] = [
     ("YouTube", "rtmps://a.rtmps.youtube.com:443/live2"),
     (
         "Twitch",
         "rtmps://ingest.global-contribute.live-video.net:443/app",
     ),
+    ("Rumble", "rtmp://rtmp.rumble.com/live"),
     ("Restream", "rtmp://live.restream.io/live"),
 ];
 

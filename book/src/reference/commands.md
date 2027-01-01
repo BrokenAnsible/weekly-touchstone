@@ -11,6 +11,7 @@ Run these in a terminal, as `touchstone <command>`.
 | `clips [TAGS]` | List clips, or only those with all of these tags |
 | `streams` | List the services you can stream to |
 | `streams add` | Add a service, or change its key |
+| `streams viewers` | Also see [how many people are watching](../use/stream.md#see-how-many-people-are-watching), on Rumble |
 | `streams remove NAME` | Forget a service and its key |
 | `screenshot [SOURCE]` | Save one picture without opening the app |
 | `config` | Check your settings |
