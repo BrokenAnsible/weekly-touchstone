@@ -384,6 +384,40 @@ mod tests {
     }
 
     #[test]
+    fn a_game_is_on_the_cover_once() {
+        let here = empty("once");
+        let (path, folder) = (here.join("log.db"), here.join("zine"));
+        let log = EventLog::open(&path).unwrap();
+        let games = [
+            "Gem Hills",
+            "Gem Hills",
+            "Gem Hills",
+            "Moon Kart",
+            "Moon Kart",
+            "Tiny Tides",
+        ];
+        for (i, game) in games.iter().enumerate() {
+            let words = format!("Thought {i}");
+            ship(
+                &log,
+                &shot(&log, &here, &format!("{i}.png"), &[game], &words),
+            );
+        }
+        let zine = Zine::default();
+        let magazine = Magazine::read(&zine, &folder, &path).unwrap();
+        let page = magazine
+            .page("index.html", true)
+            .unwrap()
+            .content
+            .into_string();
+        let cover = page.split("id=\"2\"").next().unwrap();
+        for game in ["Gem Hills</h1>", "Moon Kart</span>", "Tiny Tides</span>"] {
+            assert_eq!(cover.matches(game).count(), 1, "{game}");
+        }
+        assert_eq!(cover.matches("Thought").count(), 3);
+    }
+
+    #[test]
     fn art_is_found_by_its_name() {
         let here = empty("art");
         let (path, folder) = (here.join("log.db"), here.join("zine"));

@@ -19,7 +19,8 @@ gone. Change a word or a tag, and the page follows.
 ## What is in it
 
 - **The cover.** The game you captured most of is the big story. Headlines are the first sentences
-  of your opinions. The hours, clips and opinions come from your history.
+  of your opinions. Every other game has one card, so there is room for all of them. The hours, clips
+  and opinions come from your history.
 - **A page for each game**, with every screenshot and what you think of it. The game is the first
   of the screenshot's [tags](tags.md). Is it the wrong one, or missing? Press `T` in the gallery.
 

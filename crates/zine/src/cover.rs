@@ -40,33 +40,23 @@ pub fn cover(place: &Place, art: &Art, friend: Option<&str>) -> Html {
         };
     }
 
-    // Every other article first, and then more about all of them.
-    let firsts = others.iter().zip(3..).map(|(_, page)| (page, 0));
-    let more = issue.articles.iter().zip(2..).flat_map(|(article, page)| {
-        let rest = 1..article.pictures.len();
-        rest.map(move |i| (page, i))
-    });
-    let mut stories = firsts.chain(more);
-    // A tall box needs the room of the last card, which goes to the right.
+    // One card for each, so that there is room for all your games. The rest is on their pages.
+    let mut stories = others.iter().zip(3..);
+    // A tall box needs the room of the last card.
     let has_label = main.is_interview || main.headline.is_some();
     let needs_room = |under: &String| has_label || text::width(under) > 50;
     let is_tall = text::width(&title) > 24 || under.as_ref().is_some_and(needs_room);
     let side = stories.next();
     let left: Vec<_> = stories.by_ref().take(if is_tall { 2 } else { 3 }).collect();
-    let below = stories.next().filter(|_| is_tall);
-    let card = |(page, i): &(usize, usize), longest| {
-        let article = &issue.articles[page - 2];
-        let words = match (article.is_interview, i) {
-            (true, 0) => title_and_words(article, language).0,
-            (false, 0) if article.headline.is_some() => title_and_words(article, language).0,
-            _ => text::headline(
-                &Words::from_markdown(&article.pictures[*i].opinion.words),
-                longest,
-            ),
+    let below = stories.next();
+    let card = |(article, page): &(&Article, i32), longest| {
+        let words = match article.is_interview || article.headline.is_some() {
+            true => title_and_words(article, language).0,
+            false => text::headline(&title_and_words(article, language).1, longest),
         };
         let sideways = language == "ja" && !text::is_japanese(&words);
         html! {
-            a.card.sideways[sideways] href=(format!("#{page}-{}", i + 1)) {
+            a.card.sideways[sideways] href=(format!("#{page}")) {
                 span.label { (label(article, language)) }
                 h2 lang=(place.written_in()) { (words) }
             }
