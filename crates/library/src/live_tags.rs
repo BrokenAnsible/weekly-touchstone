@@ -49,6 +49,11 @@ impl LiveTags {
         let Some(stretch) = after.checked_sub(1).map(|index| &self.0[index]) else {
             return own;
         };
+        // Something that is about another game stays that way.
+        let is_other = |tag: &String| !is_kind(tag) && !stretch.tags.contains(tag);
+        if own.iter().any(is_other) {
+            return own;
+        }
         let mut tags = stretch.tags.clone();
         for tag in own {
             if !tags.contains(&tag) {
@@ -136,6 +141,15 @@ mod tests {
         studio.tag(&["Lantern Keep"]);
         assert_eq!(studio.tags()[..2], ["", "Gem Hills+Boss"]);
         assert_eq!(studio.tags()[4], "Lantern Keep");
+    }
+
+    #[test]
+    fn another_game_is_never_replaced() {
+        let mut studio = Studio::open(EventLog::in_memory().unwrap(), "1");
+        studio.tag(&["Gem Hills"]);
+        studio.now = vec!["Moon Kart".into()];
+        studio.shot("race");
+        assert_eq!(studio.tags(), ["Moon Kart"]);
     }
 
     #[test]

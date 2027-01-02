@@ -38,6 +38,7 @@ Press `V`. If you pressed `C` a little too late, you can [fix that](../use/fix-a
 
 **That is all you need.** The rest of this book is for when you want more:
 
+- [Make a magazine about what you play](first-issue.md)
 - [Talk while you play](../use/microphone.md)
 - [Hide your user name](../use/blur.md)
 - [Put a character on screen](../use/characters.md)

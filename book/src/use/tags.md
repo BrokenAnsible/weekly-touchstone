@@ -13,6 +13,10 @@ start?** Just do it now. What you captured since you opened the app gets them to
 - **Going on with another game?** Press `T` and replace the old tag. What you captured before keeps
   the old one.
 
+- **Talking to somebody?** `Interview` is a special tag. It makes
+  [an article that comes first](zine.md#interviews) in your magazine, and never reaches back to what
+  you captured before.
+
 ## Fix the tags of one thing
 
 | What | How |

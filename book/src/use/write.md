@@ -38,7 +38,8 @@ shipped is in [your magazine](zine.md), which only you can see.
 | `T` | Change its [tags](tags.md). The first one is the game, in [your magazine](zine.md) |
 | `Esc` | Back to the live view |
 
-What you shipped cannot be changed until you undo shipping it with `U`. So you always know what readers get.
+The words of what you shipped cannot be changed until you undo shipping it with `U`. Its tags, its
+headline and its video link can.
 
 > What you delete is gone from the app, but the history on your computer still has the words.
 > Nothing is ever erased from it.

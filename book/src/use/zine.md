@@ -1,5 +1,7 @@
 # Your magazine
 
+> New here? [Your first issue](../start/first-issue.md) goes through it step by step.
+
 Everything you [ship](write.md) becomes a magazine: a website with covers, and a page for each game.
 The app makes all of it. Run this in a terminal:
 
@@ -26,7 +28,8 @@ gone. Change a word or a tag, and the page follows.
 
 ![A page about one game](../images/zine-page.png)
 
-Scroll from page to page, or use the page numbers at the side. The button above them shows the titles and your older issues.
+Scroll from page to page, or use the page numbers at the side. The button above them shows the
+titles and your older issues.
 
 ## Announce a game
 

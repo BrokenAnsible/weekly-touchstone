@@ -6,6 +6,7 @@
 
 - [Install it](start/install.md)
 - [Your first recording](start/first-recording.md)
+- [Your first issue](start/first-issue.md)
 
 # Using it
 
