@@ -24,6 +24,10 @@ saved or sent unless someone asks for it.
 
 - **Move with your head**, using the webcam only for tracking. All on this computer.
 - **Make a character from any video**: a clip that loops and that you can see through.
+- **A mouth of its own**: one clip for the body, and five small pictures of a mouth (closed, half,
+  open, "e" and "u") that follow your voice. Loudness chooses how far it opens, and how bright the
+  sound is chooses its shape. First on a still picture, and then following a moving face. The idea
+  is from [MotionPNGTuber](https://github.com/rotejin/MotionPNGTuber) (MIT).
 - **Make clips with AI**, through a service or a computer at home. Shows the price and asks first,
   with a limit per month. Keys go to the system's password store.
 - How loud a sound has to be before a character talks.
@@ -35,8 +39,9 @@ saved or sent unless someone asks for it.
   video. Several in a row make a lesson. Tall clips for YouTube need a way to choose the part of
   the picture.
 - Write without a picture.
-- **A canvas for the magazine** in the window: choose the big story, write other headlines, and
-  change what is now in the settings file.
+- **Upload a clip to YouTube or Rumble** when publishing, and fill in its link.
+- **A canvas for the magazine** in the window: choose the big story, and change what is now
+  in the settings file.
 - **Translate with AI**, with a model at home or a paid one. Nothing goes online before someone
   approved it, and a change in one language marks the others as out of date.
 - Smaller pictures for the website, so that it loads faster.

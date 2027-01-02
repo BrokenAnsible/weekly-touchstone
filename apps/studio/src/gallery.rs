@@ -10,10 +10,11 @@ use rune::{
     Block, Chord, Color, El, KeyEvent, Mark, MarkRange, Pixels, RichStyle, SurfaceFit, TextEdit,
     Tx, auto_grow, col, el, row, text_input,
 };
-use touchstone_library::{default_log_path, parse_tags, reuse_spelling};
-use touchstone_log::EventLog;
+use touchstone_library::{INTERVIEW, default_log_path, link_video, parse_tags, reuse_spelling};
+use touchstone_log::{EventLog, LogError};
 use touchstone_opinion::{
-    Command, Line, Picture, Run, Stage, Words, is_web_address, pictures, retag, tell,
+    Command, Headline, Issues, Line, Picture, Run, Stage, Words, is_web_address, pictures, retag,
+    tell,
 };
 use touchstone_record::open_screenshot;
 
@@ -22,10 +23,20 @@ use crate::{Studio, line, sign};
 
 const FIELD: &str = "opinion-field";
 const LINK_FIELD: &str = "link-field";
-const TAG_FIELD: &str = "picture-tag-field";
+const ANSWER_FIELD: &str = "answer-field";
 /// Saves this long after the last change, in seconds.
 const PAUSE: f64 = 2.0;
 const MOST_LINES: usize = 7;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ask {
+    Tags,
+    /// Where others can watch the clip.
+    Video,
+    /// How the magazine announces the game.
+    Title,
+    Promo,
+}
 
 pub struct Gallery {
     log: EventLog,
@@ -38,8 +49,10 @@ pub struct Gallery {
     is_writing: bool,
     /// The address of a link while it is being typed.
     link: Option<TextEdit>,
-    /// The tags of this screenshot while they are being typed.
-    tags: Option<TextEdit>,
+    /// Something about this screenshot while it is being typed.
+    answer: Option<(Ask, TextEdit)>,
+    /// The headline of the game while it is being written.
+    headline: Headline,
     /// The words as they were last seen, and when they changed.
     seen: Words,
     changed_at: Option<f64>,
@@ -51,10 +64,22 @@ pub struct Gallery {
 }
 
 impl Gallery {
-    /// `None` if there are no screenshots.
-    pub fn open(news: &News) -> Result<Option<Self>, Box<dyn Error>> {
+    /// Starts at this screenshot, or at one you have not written about. `None` if there are no
+    /// screenshots.
+    pub fn open(at: Option<&str>, news: &News) -> Result<Option<Self>, Box<dyn Error>> {
         let path = default_log_path().ok_or("could not find your data folder")?;
-        Ok(Self::with(EventLog::open(&path)?, news)?)
+        let mut gallery = Self::with(EventLog::open(&path)?, news)?;
+        if let Some(gallery) = &mut gallery
+            && let Some(name) = at
+            && let Some(index) = gallery
+                .pictures
+                .iter()
+                .position(|picture| picture.shot.name == name)
+        {
+            gallery.index = index;
+            gallery.show(news);
+        }
+        Ok(gallery)
     }
 
     fn with(log: EventLog, news: &News) -> Result<Option<Self>, touchstone_log::LogError> {
@@ -71,7 +96,8 @@ impl Gallery {
             edit: TextEdit::new(""),
             is_writing: false,
             link: None,
-            tags: None,
+            answer: None,
+            headline: Headline::default(),
             seen: Words::default(),
             changed_at: None,
             deleted: None,
@@ -96,7 +122,7 @@ impl Gallery {
 
     fn show(&mut self, news: &News) {
         self.read_words();
-        let path = self.picture().path.clone();
+        let path = self.picture().shot.file.clone();
         let turn = self.asked.fetch_add(1, Ordering::Relaxed) + 1;
         let (asked, shown, news) = (self.asked.clone(), self.shown.clone(), news.clone());
         thread::spawn(move || {
@@ -199,7 +225,7 @@ impl Gallery {
         if !self.save(news) {
             return;
         }
-        let is_risky = self.picture().uncovered && self.stage() == Stage::Draft;
+        let is_risky = self.picture().shot.uncovered && self.stage() == Stage::Draft;
         if is_risky && self.warned != Some(self.index) {
             self.warned = Some(self.index);
             return news
@@ -253,7 +279,7 @@ impl Gallery {
 
     /// Returns whether the key was used.
     pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx, news: &News) -> bool {
-        if self.is_writing || self.tags.is_some() {
+        if self.is_writing || self.answer.is_some() {
             // The keys belong to the words.
             return false;
         }
@@ -271,7 +297,14 @@ impl Gallery {
         } else if is("u") {
             self.undo(tx, news);
         } else if is("t") {
-            self.ask_tags(tx);
+            self.ask(Ask::Tags, tx);
+        } else if is("l") {
+            match self.picture().shot.clip {
+                Some(_) => self.ask(Ask::Video, tx),
+                None => news.say("Only an article about a clip has a video"),
+            }
+        } else if is("h") {
+            self.ask_headline(tx, news);
         } else if is("x") {
             if self.delete(news) {
                 self.read_words();
@@ -291,7 +324,7 @@ impl Gallery {
         if is("ctrl+enter") {
             self.ship(tx, news);
         } else if is("ctrl+t") {
-            self.ask_tags(tx);
+            self.ask(Ask::Tags, tx);
         } else if is("ctrl+k") {
             self.ask_link(tx, news);
         } else if is("ctrl+q") {
@@ -353,27 +386,115 @@ impl Gallery {
         tx.focus(FIELD, false);
     }
 
-    fn ask_tags(&mut self, tx: &mut Tx) {
-        let mut field = TextEdit::new(self.picture().tags.join(", "));
-        field.set_caret(field.text.len());
-        self.tags = Some(field);
-        tx.focus(TAG_FIELD, false);
+    /// Offers to make a new article an interview. Its other tags are those of the clip.
+    pub fn ask_kind(&mut self, tx: &mut Tx) {
+        self.ask(Ask::Tags, tx);
+        if let Some((_, field)) = &mut self.answer
+            && !self.pictures[self.index].is_interview()
+        {
+            let tags = std::mem::take(&mut field.text);
+            let with_kind = match tags.is_empty() {
+                true => INTERVIEW.to_string(),
+                false => format!("{INTERVIEW}, {tags}"),
+            };
+            *field = TextEdit::new(with_kind);
+            field.set_caret(field.text.len());
+        }
     }
 
-    fn close_tags(&mut self, keep: bool, tx: &mut Tx, news: &News) {
+    /// Asks how the magazine should announce the game of this screenshot.
+    fn ask_headline(&mut self, tx: &mut Tx, news: &News) {
+        let picture = self.picture();
+        if picture.is_interview() {
+            return news.say("The title of an interview is the first line you write");
+        }
+        let Some(game) = picture.about() else {
+            return news.say("Say which game this is first. T: tags");
+        };
+        match Issues::read(&self.log) {
+            Ok(issues) => {
+                let number = issues.issue_of(&picture.name());
+                let headline = issues.headline(number, game).cloned();
+                self.headline = headline.unwrap_or_default();
+                self.ask(Ask::Title, tx);
+            }
+            Err(error) => news.say(error.to_string()),
+        }
+    }
+
+    fn save_headline(&self) -> Result<(), LogError> {
+        let picture = self.picture();
+        let game = picture.about().cloned().unwrap_or_default();
+        let number = Issues::read(&self.log)?.issue_of(&picture.name());
+        Issues::write_headline(&self.log, number, &game, &self.headline)
+    }
+
+    fn ask(&mut self, what: Ask, tx: &mut Tx) {
+        let shot = &self.picture().shot;
+        let mut field = TextEdit::new(match what {
+            Ask::Tags => shot.tags.join(", "),
+            Ask::Video => shot.video.clone().unwrap_or_default(),
+            Ask::Title => self.headline.title.clone(),
+            Ask::Promo => self.headline.promo.clone(),
+        });
+        field.set_caret(field.text.len());
+        self.answer = Some((what, field));
+        tx.focus(ANSWER_FIELD, false);
+    }
+
+    fn close_answer(&mut self, keep: bool, tx: &mut Tx, news: &News) {
+        let Some((what, field)) = self.answer.take() else {
+            return;
+        };
+        // Browsers often leave out the start.
+        let address = match field.text.trim() {
+            typed if typed.is_empty() || typed.contains("://") => typed.to_string(),
+            typed => format!("https://{typed}"),
+        };
+        let is_link = is_web_address(&address) && address.contains('.');
+        if keep && what == Ask::Video && !address.is_empty() && !is_link {
+            news.say("That is not a link. Copy it from YouTube or Rumble");
+            self.answer = Some((what, field));
+            return;
+        }
+        let typed = field.text.trim().to_string();
+        if keep && matches!(what, Ask::Title | Ask::Promo) {
+            match what {
+                Ask::Title => self.headline.title = typed,
+                _ => self.headline.promo = typed,
+            }
+            if what == Ask::Title && !self.headline.title.is_empty() {
+                return self.ask(Ask::Promo, tx);
+            }
+            match self.save_headline() {
+                Ok(()) if self.headline.title.is_empty() => news.say("No headline"),
+                Ok(()) => news.say("That is how the magazine announces it"),
+                Err(error) => news.say(error.to_string()),
+            }
+        }
         tx.instant();
         match self.is_writing {
             true => tx.focus(FIELD, false),
             false => tx.blur(),
         }
-        let Some(field) = self.tags.take().filter(|_| keep) else {
+        if !keep {
             return;
-        };
-        let known = self.pictures.iter().flat_map(|picture| &picture.tags);
+        }
+        let known = self.pictures.iter().flat_map(|picture| &picture.shot.tags);
         let known: Vec<String> = known.cloned().collect();
-        let tags = reuse_spelling(parse_tags(&field.text), known.iter());
         let picture = &mut self.pictures[self.index];
-        if let Err(error) = retag(&self.log, picture, tags) {
+        let saved = match what {
+            Ask::Tags => {
+                let tags = reuse_spelling(parse_tags(&field.text), known.iter());
+                retag(&self.log, picture, tags)
+            }
+            Ask::Video if address == picture.shot.video.as_deref().unwrap_or_default() => Ok(()),
+            Ask::Video => link_video(&self.log, &picture.shot.name, &address).map(|()| {
+                picture.shot.video = (!address.is_empty()).then_some(address);
+            }),
+            Ask::Title | Ask::Promo => Ok(()),
+        };
+        if let Err(error) = saved {
             news.say(error.to_string());
         }
     }
@@ -381,23 +502,33 @@ impl Gallery {
     fn title(&self) -> String {
         let picture = self.picture();
         let taken = picture.at.to_zoned_datetime(jiff::tz::TimeZone::system());
+        let what = match picture.shot.clip {
+            Some(_) => "Article",
+            None => "Screenshot",
+        };
         let mut title = format!(
-            "Screenshot {} of {}  |  {}",
+            "{what} {} of {}  |  {}",
             self.index + 1,
             self.pictures.len(),
             taken.strftime("%b %-d, %Y  %-I:%M %p")
         );
-        title += &match picture.tags.is_empty() {
+        title += &match picture.shot.tags.is_empty() {
             true => "  |  no tags".into(),
-            false => format!("  |  {}", picture.tags.join(", ")),
+            false => format!("  |  {}", picture.shot.tags.join(", ")),
         };
-        if let Some((_, at_ms)) = &picture.recording {
+        if let Some((_, at_ms)) = &picture.shot.recording {
             let seconds = at_ms / 1000;
             title += &format!(
                 "  |  {}:{:02} into its recording",
                 seconds / 60,
                 seconds % 60
             );
+        }
+        if picture.shot.clip.is_some() {
+            title += match picture.shot.video {
+                Some(_) => "  |  with a video link",
+                None => "  |  no video link",
+            };
         }
         title
     }
@@ -416,27 +547,32 @@ impl Gallery {
                  Ctrl+T: tags    Ctrl+Enter: ship, and next    Esc: stop writing"
             }
             (_, Stage::None) => {
-                "Enter: write    T: tags    J: next    K: previous    Esc: live view"
+                "Enter: write    T: tags    H: headline    J: next    K: previous    Esc: live view"
             }
             (_, Stage::Draft) => {
-                "Enter: write    Ctrl+Enter: ship    X: delete    T: tags    J: next    K: previous    \
+                "Enter: write    Ctrl+Enter: ship    X: delete    T: tags    H: headline    J: next    K: previous    \
                  Esc: live view"
             }
             (_, Stage::Shipped) => {
-                "U: undo shipping, and change it    T: tags    J: next    K: previous    Esc: live view"
+                "U: undo shipping, and change it    T: tags    H: headline    J: next    K: previous    Esc: live view"
             }
+        };
+        let hints = match self.picture().shot.clip {
+            Some(_) if !self.is_writing => format!("L: video link    {hints}"),
+            _ => hints.to_string(),
         };
         let status = row()
             .w_full()
             .gap(10.0)
             .items_center()
             .child(sign(words, color).key("stage").label("Stage"))
-            .children(self.picture().uncovered.then(|| {
+            .children(self.picture().shot.uncovered.then(|| {
                 let words = "What you blurred can be seen in this one";
                 line(words.into(), Color::srgb_u8(255, 205, 60))
             }))
             .child(el().grow(1.0))
             .children(self.is_writing.then(|| self.tools()))
+            .children(self.picture().shot.clip.map(|_| video_button()))
             .child(tag_button());
         let mut lower = col()
             .w_full()
@@ -445,10 +581,10 @@ impl Gallery {
             .child(line(self.title(), theme.text))
             .child(status)
             .child(self.field(can_change));
-        lower = match (&self.link, &self.tags) {
+        lower = match (&self.link, &self.answer) {
             (Some(link), _) => lower.child(link_field(link)),
-            (_, Some(tags)) => lower.child(tag_field(tags)),
-            _ => lower.child(line(hints.into(), theme.text_secondary)),
+            (_, Some((what, field))) => lower.child(answer_field(*what, field)),
+            _ => lower.child(line(hints, theme.text_secondary)),
         };
         // Always there, so the picture does not jump when a message comes and goes.
         let yellow = Color::srgb_u8(255, 205, 60);
@@ -471,6 +607,9 @@ impl Gallery {
     fn field(&self, can_change: bool) -> El {
         let theme = tok::theme(true);
         let placeholder = match self.is_writing {
+            true if self.picture().is_interview() => {
+                "The first line is the title. Then write about the interview"
+            }
             true => "What do you think?",
             false => "Press Enter to write what you think",
         };
@@ -563,27 +702,45 @@ fn gallery(studio: &mut Studio) -> &mut Gallery {
     gallery.expect("the field only shows while the gallery is open")
 }
 
-fn tag_field(tags: &TextEdit) -> El {
+fn answer_field(what: Ask, answer: &TextEdit) -> El {
     let theme = tok::theme(true);
-    let field = text_input(tags, type_::BODY)
-        .key(TAG_FIELD)
-        .label("Tags")
+    let (question, example) = match what {
+        Ask::Tags => (
+            "Tags, the game first (Enter: set, Esc: cancel)",
+            "Gem Hills, Boss Run",
+        ),
+        Ask::Video => (
+            "Video on YouTube or Rumble (Enter: set, empty: remove, Esc: cancel)",
+            "https://",
+        ),
+        Ask::Title => (
+            "Title for this game (Enter: next, empty: none, Esc: cancel)",
+            "The boss that took 41 tries",
+        ),
+        Ask::Promo => (
+            "And a line that makes people want to read it (Enter: set, Esc: cancel)",
+            "One stubborn week, from first death to last hit",
+        ),
+    };
+    let field = text_input(answer, type_::BODY)
+        .key(ANSWER_FIELD)
+        .label(question)
         .single_line()
         .grow(1.0)
-        .placeholder("Gem Hills, Boss Run", theme.text_secondary)
+        .placeholder(example, theme.text_secondary)
         .on_edit(|studio: &mut Studio| {
-            let tags = gallery(studio).tags.as_mut();
-            tags.expect("the field only shows while they are typed")
+            let asked = gallery(studio).answer.as_mut();
+            &mut asked.expect("the field only shows while it is asked").1
         })
         .on_submit(|studio: &mut Studio, tx| {
             let news = studio.news.clone();
-            gallery(studio).close_tags(true, tx, &news);
+            gallery(studio).close_answer(true, tx, &news);
         })
         .on_escape(|studio: &mut Studio, tx| {
             let news = studio.news.clone();
-            gallery(studio).close_tags(false, tx, &news);
+            gallery(studio).close_answer(false, tx, &news);
         });
-    asking("Tags, the game first (Enter: set, Esc: cancel)", field)
+    asking(question, field)
 }
 
 fn link_field(link: &TextEdit) -> El {
@@ -611,15 +768,27 @@ fn link_field(link: &TextEdit) -> El {
 
 /// Always there, whether or not it is shipped or being written.
 fn tag_button() -> El {
+    ask_button("Tags", "Change the tags", Ask::Tags)
+}
+
+fn video_button() -> El {
+    ask_button(
+        "Video link",
+        "Change where others can watch this",
+        Ask::Video,
+    )
+}
+
+fn ask_button(name: &'static str, label: &'static str, what: Ask) -> El {
     let theme = tok::theme(true);
     el().px(8.0)
         .py(1.0)
         .radius(4.0)
         .border(1.0, theme.text_secondary)
-        .key("Tags")
-        .label("Change the tags")
-        .child(line("Tags".into(), theme.text_secondary))
-        .on_press(|studio: &mut Studio, tx: &mut Tx| gallery(studio).ask_tags(tx))
+        .key(name)
+        .label(label)
+        .child(line(name.into(), theme.text_secondary))
+        .on_press(move |studio: &mut Studio, tx: &mut Tx| gallery(studio).ask(what, tx))
 }
 
 /// A question, and the line to answer it in.

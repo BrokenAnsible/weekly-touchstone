@@ -154,9 +154,16 @@ impl History {
                 recordings.push(Recording { day, session });
             }
         }
-        let shots = screenshots(log)?.into_iter().filter_map(|(shot, tags)| {
+        // The picture of an article was not taken by you.
+        let shots = screenshots(log)?
+            .into_iter()
+            .filter(|shot| shot.clip.is_none());
+        let shots = shots.filter_map(|shot| {
             let day = day(&shot.at)?;
-            Some(Shot { day, tags })
+            Some(Shot {
+                day,
+                tags: shot.tags,
+            })
         });
         let shots = shots.collect();
         // Recordings have copies of these, which would count twice.

@@ -33,6 +33,22 @@
   };
   addEventListener("scroll", soon, { passive: true });
   addEventListener("resize", soon);
+  // The player comes only when somebody wants to watch, so nobody is followed before that.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("[data-embed]");
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    const player = document.createElement("iframe");
+    player.src = link.dataset.embed;
+    player.title = link.getAttribute("aria-label");
+    player.allow = "autoplay; fullscreen; picture-in-picture";
+    player.allowFullscreen = true;
+    player.referrerPolicy = "strict-origin-when-cross-origin";
+    const box = document.createElement("div");
+    box.className = "picture";
+    box.append(player);
+    link.replaceWith(box);
+  });
   // New content came in.
   document.addEventListener("htmx:afterSettle", () => { now = ""; tell(); });
   tell();

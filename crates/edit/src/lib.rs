@@ -94,6 +94,25 @@ impl ClipExport {
     }
 }
 
+/// Saves the picture at this moment of a video as a PNG.
+pub fn save_frame(video: &Path, at_ms: i64, output: &Path) -> io::Result<()> {
+    if let Some(folder) = output.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let partial = output.with_extension("partial.png");
+    let mut command = ffmpeg();
+    command
+        .stdin(Stdio::null())
+        .args(["-ss", &seconds(at_ms)])
+        .arg("-i")
+        .arg(video)
+        .args(["-frames:v", "1", "-update", "1"])
+        .arg(&partial);
+    Running::start(&mut command)?.wait()?;
+    // Past the end there is no picture, and FFmpeg does not mind.
+    fs::rename(&partial, output)
+}
+
 fn remove(path: &Path) {
     let _ = fs::remove_file(path);
 }
@@ -226,5 +245,27 @@ mod tests {
         assert!(loud[9] > 10 && loud[9].abs_diff(loud[4]) <= 2, "{loud:?}");
         assert!(loud[11] < loud[9] && loud[0] < loud[4], "{loud:?}");
         assert!(quiet[5] * 10 < loud[5], "{quiet:?} {loud:?}");
+    }
+
+    #[test]
+    fn saves_the_picture_at_a_moment() {
+        let folder = std::env::temp_dir().join(format!("touchstone-frame-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let video = folder.join("v.mkv");
+        // Black for a second, and white after that.
+        let input = "color=white:size=32x32:rate=30:duration=2,drawbox=t=fill:enable='lt(t,1)'";
+        let mut make = ffmpeg();
+        make.args(["-f", "lavfi", "-i", input, "-c:v", "ffv1"])
+            .arg(&video);
+        Running::start(&mut make).unwrap().wait().unwrap();
+        let bytes = |at_ms| {
+            let picture = folder.join(format!("{at_ms}.png"));
+            save_frame(&video, at_ms, &picture).unwrap();
+            fs::read(picture).unwrap()
+        };
+        assert!(bytes(0).starts_with(b"\x89PNG") && bytes(0) != bytes(1500));
+        assert_eq!(bytes(1000), bytes(1500));
+        assert!(save_frame(&video, 9000, &folder.join("late.png")).is_err());
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

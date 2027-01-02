@@ -14,7 +14,7 @@ use crate::recorder::{Command, Recorder};
 use crate::tag_box::{self, TagBox, Target};
 use crate::viewer::{Edge, Effect, Item, Key, Shot, Viewer};
 
-const KEYS: [(&str, Key); 19] = [
+const KEYS: [(&str, Key); 21] = [
     ("h", Key::Earlier),
     ("left", Key::Earlier),
     ("l", Key::Later),
@@ -30,6 +30,8 @@ const KEYS: [(&str, Key); 19] = [
     ("x", Key::Toss),
     ("t", Key::TagClip),
     ("shift+t", Key::TagRecording),
+    ("w", Key::Article),
+    ("shift+w", Key::ArticleFromHere),
     ("u", Key::Undo),
     ("o", Key::Original),
     ("enter", Key::Save),
@@ -73,6 +75,12 @@ impl ViewerScreen {
         };
         screen.show(screen.viewer.shot());
         Some(screen)
+    }
+
+    /// Makes way for the gallery.
+    pub fn close(&mut self) {
+        self.player.stop();
+        self.closed = true;
     }
 
     pub fn is_closed(&self) -> bool {
@@ -182,6 +190,21 @@ impl ViewerScreen {
                     tossed,
                 });
             }
+            Effect::Article {
+                recording,
+                number,
+                from_here,
+            } => {
+                let span = self.viewer.item().span;
+                let here = self.player.position_ms();
+                // The end of a clip is just after its last picture.
+                let last = (span.end_ms - 100).max(span.start_ms);
+                recorder.send(Command::Article {
+                    recording,
+                    number,
+                    at_ms: from_here.then(|| here.clamp(span.start_ms, last)),
+                });
+            }
             Effect::Tag(target, tags) => self.tag_request = Some((target, tags)),
             Effect::Say(message) => news.say(message),
             Effect::Close => {
@@ -278,7 +301,7 @@ impl ViewerScreen {
             ),
             false => format!("{}: add music", upper(&keys.music)),
         };
-        let sorting = format!("{sound}    X: {toss}    {tag}");
+        let sorting = format!("{sound}    X: {toss}    {tag}    W: write an article");
         lower = match (tag_box, music_box) {
             (Some(tag_box), _) => lower.child(tag_box.view()),
             (None, Some(music_box)) => lower.child(music_box.view()),

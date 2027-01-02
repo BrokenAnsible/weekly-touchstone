@@ -76,7 +76,17 @@ mod tests {
     #[test]
     fn htmx_gets_only_the_part_that_changes() {
         let none = std::env::temp_dir().join("touchstone-no-such-log.db");
-        let ask = |address, is_part| page_at(&Request { address, is_part }, &none).unwrap();
+        let ask = |address, is_part| {
+            page_at(
+                &Request {
+                    address,
+                    is_part,
+                    range: None,
+                },
+                &none,
+            )
+            .unwrap()
+        };
         let text = |reply: Reply| String::from_utf8(reply.body().to_vec()).unwrap();
         let whole = text(ask("/", false));
         assert!(whole.contains("<html") && whole.contains("Nothing here yet"));

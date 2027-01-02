@@ -55,12 +55,18 @@ fn answer(
             false => reply.kept(),
         });
     }
+    if let Some(file) = magazine.clip(&path) {
+        return Ok(Reply::video("video/mp4", file, request.range)?);
+    }
     let address = if path.is_empty() { "index.html" } else { &path };
-    let Some(page) = magazine.page(address) else {
+    let Some(page) = magazine.page(address, true) else {
         return Ok(Reply::missing());
     };
     // The page says what it shows, and only gets an answer if that changed.
-    let shown = format!("seen={:016x}", code(&page.content.clone().into_string()));
+    let shown = format!(
+        "seen={:016x}",
+        page::code(&page.content.clone().into_string())
+    );
     if request.is_part && query == shown {
         return Ok(Reply::same());
     }
@@ -76,13 +82,6 @@ fn answer(
         ),
     };
     Ok(Reply::page(html.into_string()))
-}
-
-/// FNV-1a. Different words have a different code.
-fn code(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |code, byte| {
-        (code ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 fn kind(name: &str) -> &'static str {
@@ -110,7 +109,17 @@ mod tests {
         let (path, folder) = (here.join("log.db"), here.join("zine"));
         let zine = Zine::default();
         let ask = |address: &str, is_part| {
-            let reply = answer(&zine, &folder, &path, &Request { address, is_part }).unwrap();
+            let reply = answer(
+                &zine,
+                &folder,
+                &path,
+                &Request {
+                    address,
+                    is_part,
+                    range: None,
+                },
+            )
+            .unwrap();
             String::from_utf8_lossy(reply.body()).into_owned()
         };
         let next = |html: &str| {

@@ -11,4 +11,4 @@ mod text;
 
 pub use issue::{Issue, Refused, finish, issues, reopen};
 pub use server::serve;
-pub use site::{art_folder, build, site_folder};
+pub use site::{Built, art_folder, build, site_folder};

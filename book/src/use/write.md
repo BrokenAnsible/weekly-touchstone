@@ -33,6 +33,8 @@ shipped is in [your magazine](zine.md), which only you can see.
 | `Ctrl+Enter` | Ship |
 | `U` | Undo shipping and change it, or bring back what you just deleted |
 | `X` | Delete what you wrote. The screenshot stays |
+| `L` | Add a video link to an [article about a clip](zine.md#interviews) |
+| `H` | Write [a headline](zine.md#announce-a-game) for its game |
 | `T` | Change its [tags](tags.md). The first one is the game, in [your magazine](zine.md) |
 | `Esc` | Back to the live view |
 

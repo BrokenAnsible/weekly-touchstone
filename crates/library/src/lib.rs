@@ -10,10 +10,15 @@ use touchstone_log::{Event, EventLog, Result, jobs};
 
 mod live_tags;
 mod music;
+mod screenshots;
 mod tags;
 
-pub use live_tags::{LiveTags, screenshots};
+pub use live_tags::LiveTags;
 pub use music::{ClipMusic, SessionMusic, Stretch};
+pub use screenshots::{
+    INTERVIEW, Screenshot, article, is_kind, link_video, log_article, log_screenshot, screenshots,
+    tag_screenshot,
+};
 pub use tags::{parse_tags, reuse_spelling};
 
 pub const CLIP_JOB: &str = "clip.export";
@@ -41,7 +46,7 @@ pub struct Clip {
     pub tags: Vec<String>,
     pub music: ClipMusic,
     /// The event that last changed its picture, or 0 if none has.
-    revision: i64,
+    pub revision: i64,
 }
 
 /// How something was captured.
@@ -222,6 +227,23 @@ impl Session {
         match self.kind {
             Kind::Recording => folder.join(format!("clip-{number:02}.mp4")),
             Kind::Single => folder.join(format!("{}.mp4", self.id)),
+        }
+    }
+
+    /// The video a clip is cut from, which has the picture at its best.
+    pub fn source(&self, number: usize) -> PathBuf {
+        // An older single clip only has its finished file, or the one from before its
+        // music changed.
+        let finished = match self.clip(number).is_some_and(|clip| clip.tossed) {
+            true => self.tossed_file(),
+            false => self.clip_file(number),
+        };
+        match self.kind {
+            Kind::Recording => self.video.clone(),
+            Kind::Single => [self.video.clone(), self.untouched_file()]
+                .into_iter()
+                .find(|file| file.exists())
+                .unwrap_or(finished),
         }
     }
 
@@ -462,32 +484,6 @@ pub enum Look {
     Clean,
     /// The same, while something was covered that you can see in it.
     Uncovered,
-}
-
-/// Notes a saved screenshot, and where in which recording it was taken.
-pub fn log_screenshot(
-    log: &EventLog,
-    path: &Path,
-    during: Option<(&str, i64)>,
-    tags: &[String],
-    look: Look,
-) -> Result<()> {
-    let path = path.to_string_lossy();
-    let payload = json!({
-        "path": path,
-        "recording": during.map(|(id, _)| id),
-        "at_ms": during.map(|(_, at_ms)| at_ms),
-        "tags": tags,
-        "clean": look != Look::AsSeen,
-        "uncovered": look == Look::Uncovered,
-    });
-    log.append(
-        &format!("screenshot:{path}"),
-        0,
-        "screenshot.taken",
-        &payload,
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

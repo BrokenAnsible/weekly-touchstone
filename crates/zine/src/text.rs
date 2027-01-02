@@ -49,6 +49,22 @@ pub fn no_game(language: &str) -> &str {
     pick(language, "ノート", "Notes")
 }
 
+pub fn interview(language: &str) -> &str {
+    pick(language, "インタビュー", "Interview")
+}
+
+pub fn watch(language: &str) -> &str {
+    pick(language, "動画を見る", "Watch the video")
+}
+
+/// Which page of which issue, above the title of every page.
+pub fn place(issue: usize, page: usize, language: &str) -> String {
+    match language {
+        "ja" => format!("{} · {page}ページ", self::issue(issue, language)),
+        _ => format!("Issue {issue} · Page {page}"),
+    }
+}
+
 pub fn not_translated(language: &str) -> &str {
     pick(
         language,
@@ -96,15 +112,39 @@ pub fn own_name(language: &str) -> &str {
     }
 }
 
+/// How many letters wide something is. Japanese ones count twice.
+pub fn width(text: &str) -> usize {
+    let wide = |letter: char| usize::from(is_japanese(letter.encode_utf8(&mut [0; 4])));
+    text.chars().map(|letter| 1 + wide(letter)).sum()
+}
+
 pub fn is_japanese(text: &str) -> bool {
     text.chars()
         .any(|letter| matches!(letter, '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}'))
 }
 
+/// What you wrote, and its title if the first line is one. A long line is not.
+pub fn split_title(markdown: &str) -> (Option<String>, Words) {
+    const LONGEST: usize = 90;
+    let mut words = Words::from_markdown(markdown);
+    let first = words
+        .0
+        .iter()
+        .position(|line| !line.text().trim().is_empty());
+    let Some(first) = first else {
+        return (None, words);
+    };
+    let title = words.0[first].text().trim().to_string();
+    if width(&title) > LONGEST {
+        return (None, words);
+    }
+    words.0.drain(..=first);
+    (Some(title), words)
+}
+
 /// The start of an opinion, short enough for a headline: its first sentence, or as many words of
 /// it as fit.
-pub fn headline(words: &str, longest: usize) -> String {
-    let words = Words::from_markdown(words);
+pub fn headline(words: &Words, longest: usize) -> String {
     let lines = words.0.iter().map(|line| line.text().trim().to_string());
     let line = lines.into_iter().find(|line| !line.is_empty());
     let line = line.unwrap_or_default();
@@ -117,8 +157,7 @@ pub fn headline(words: &str, longest: usize) -> String {
     let end = (0..letters.len())
         .find(|i| ends(*i))
         .map_or(letters.len(), |i| i + 1);
-    // Japanese letters are twice as wide.
-    let width = |i: usize| 1 + usize::from(is_japanese(letters[i].encode_utf8(&mut [0; 4])));
+    let width = |i: usize| width(letters[i].encode_utf8(&mut [0; 4]));
     let mut used = 0;
     let fits = |i: &usize| {
         used += width(*i);
@@ -148,7 +187,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_short_first_line_is_a_title() {
+        let split = |words: &str| {
+            let (title, rest) = split_title(words);
+            (title, headline(&rest, 80))
+        };
+        let both = split("**A chat** with Robin\n\nWe talk about speed. And more.");
+        assert_eq!(
+            both,
+            (
+                Some("A chat with Robin".into()),
+                "We talk about speed".into()
+            )
+        );
+        assert_eq!(
+            split("Just this"),
+            (Some("Just this".into()), String::new())
+        );
+        assert_eq!(split(&"word ".repeat(40)).0, None);
+        assert_eq!(split(""), (None, String::new()));
+    }
+
+    #[test]
     fn headlines_are_short() {
+        let headline = |words, longest| headline(&Words::from_markdown(words), longest);
         let of = |words| headline(words, 30);
         assert_eq!(of("**Finally** beat it. After a week!"), "Finally beat it");
         assert_eq!(of("Version 1.5 is better"), "Version 1.5 is better");

@@ -223,11 +223,18 @@ fn zine() -> Outcome {
 
 fn zine_build() -> Outcome {
     let (zine, folder, log) = zine_places()?;
-    touchstone_zine::build(&zine, &folder, &log)?;
+    let built = touchstone_zine::build(&zine, &folder, &log)?;
     println!(
         "The finished website is in {}",
         site_folder(&folder).display()
     );
+    if !built.without_video.is_empty() {
+        println!("Readers only see a picture of these clips, because they have no video link:");
+        for title in &built.without_video {
+            println!("  {title}");
+        }
+        println!("Put the clip on YouTube or Rumble, and press L on it in the gallery.");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

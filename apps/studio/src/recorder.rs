@@ -17,7 +17,8 @@ use touchstone_capture::{AudioChunk, Frame};
 use touchstone_core::{Config, EncoderChoice};
 use touchstone_cover::Showing;
 use touchstone_library::{
-    Activity, ClipMusic, Kind, Session, Span, default_log_path, log_screenshot, reuse_spelling,
+    Activity, ClipMusic, Kind, Session, Span, article, default_log_path, log_article,
+    log_screenshot, reuse_spelling,
 };
 use touchstone_live::{
     AudienceAddress, Broadcast, Phase, Quality, Relay, Service, Traffic, Viewers, Watcher,
@@ -95,6 +96,12 @@ pub enum Command {
         number: usize,
         span: Option<Span>,
         music: Option<ClipMusic>,
+    },
+    /// Makes a picture of a clip, to write about. Without a moment it is the first one.
+    Article {
+        recording: String,
+        number: usize,
+        at_ms: Option<i64>,
     },
     Toss {
         recording: String,
@@ -228,6 +235,12 @@ impl Tape {
     }
 }
 
+/// The picture of a clip that is ready to be written about.
+pub struct ArticleReady {
+    pub name: String,
+    pub is_new: bool,
+}
+
 /// The window's handle on the recorder.
 #[derive(Clone)]
 pub struct Recorder {
@@ -236,6 +249,7 @@ pub struct Recorder {
     live: Arc<Mutex<Option<LiveProgress>>>,
     sessions: Arc<Mutex<Vec<Session>>>,
     tags: Arc<Mutex<Vec<String>>>,
+    article: Arc<Mutex<Option<ArticleReady>>>,
 }
 
 impl Recorder {
@@ -247,6 +261,7 @@ impl Recorder {
             live: Arc::default(),
             sessions: Arc::default(),
             tags: Arc::default(),
+            article: Arc::default(),
         };
         (recorder, receiver)
     }
@@ -286,6 +301,11 @@ impl Recorder {
         self.tags.lock().unwrap().clone()
     }
 
+    /// Set once, when the picture of an article is ready.
+    pub fn take_article(&self) -> Option<ArticleReady> {
+        self.article.lock().unwrap().take()
+    }
+
     /// Everything captured so far, oldest first.
     pub fn sessions(&self) -> Vec<Session> {
         self.sessions.lock().unwrap().clone()
@@ -302,11 +322,13 @@ impl Recorder {
     ) {
         let (progress, sessions) = (self.progress.clone(), self.sessions.clone());
         let (tags, live) = (self.tags.clone(), self.live.clone());
+        let article = self.article.clone();
         thread::spawn(move || {
             let worker = Worker::new(config, selector, feed, sound, news.clone(), progress, tags);
             let mut worker = match worker {
                 Ok(worker) => Worker {
                     live_shown: live,
+                    article,
                     ..worker
                 },
                 Err(error) => return news.say(format!("Recording is off: {error}")),
@@ -426,6 +448,7 @@ struct Worker {
     session: Option<Session>,
     live: Option<Show>,
     live_shown: Arc<Mutex<Option<LiveProgress>>>,
+    article: Arc<Mutex<Option<ArticleReady>>>,
     music: Option<LiveMusic>,
     /// Heard instead of the other music while the curtain is down, and since when.
     playlist: Option<(LiveMusic, Instant)>,
@@ -502,6 +525,7 @@ impl Worker {
             session: None,
             live: None,
             live_shown: Arc::default(),
+            article: Arc::default(),
             music: None,
             playlist: None,
             activity,
@@ -604,7 +628,15 @@ impl Worker {
             } => {
                 let mut session = self.find(&recording)?;
                 if let Some(span) = span {
+                    let before = session.clip(number).map(|clip| clip.span.start_ms);
                     session.trim(&self.log, number, span)?;
+                    // The first picture of an article stays the first. Another one was chosen.
+                    if let Some(shot) = article(&self.log, &recording, number)?
+                        && shot.recording.as_ref().map(|(_, at_ms)| *at_ms) == before
+                    {
+                        let file = self.save_frame(&session, number, span.start_ms)?;
+                        shot.change_frame(&self.log, &file, span.start_ms)?;
+                    }
                 }
                 if let Some(music) = music {
                     session.set_clip_music(&self.log, number, &music)?;
@@ -612,6 +644,11 @@ impl Worker {
                 self.export(&session)?;
                 Ok(())
             }
+            Command::Article {
+                recording,
+                number,
+                at_ms,
+            } => self.open_article(&recording, number, at_ms),
             Command::Toss {
                 recording,
                 number,
@@ -1110,6 +1147,48 @@ impl Worker {
             Target::Recording(recording) => self.find(&recording)?.tag_all(&self.log, &tags)?,
         }
         Ok(())
+    }
+
+    /// Makes sure that a clip has a picture to write about, and lets the window open it.
+    fn open_article(&self, recording: &str, number: usize, at_ms: Option<i64>) -> Outcome {
+        let session = self.find(recording)?;
+        let clip = session.clip(number).ok_or("that clip is gone")?;
+        let first = clip.span.start_ms;
+        let shot = article(&self.log, recording, number)?;
+        let is_new = shot.is_none();
+        let name = match (shot, at_ms) {
+            (Some(shot), None) => shot.name,
+            (Some(shot), Some(at_ms)) => {
+                let file = self.save_frame(&session, number, at_ms)?;
+                shot.change_frame(&self.log, &file, at_ms)?;
+                shot.name
+            }
+            (None, at_ms) => {
+                let at_ms = at_ms.unwrap_or(first);
+                let file = self.save_frame(&session, number, at_ms)?;
+                log_article(&self.log, &file, recording, number, at_ms)?;
+                file.to_string_lossy().into_owned()
+            }
+        };
+        *self.article.lock().unwrap() = Some(ArticleReady { name, is_new });
+        Ok(())
+    }
+
+    /// Every moment has its own file, because a picture in the log never changes.
+    fn save_frame(
+        &self,
+        session: &Session,
+        number: usize,
+        at_ms: i64,
+    ) -> Result<PathBuf, Box<dyn Error>> {
+        let folder = self.config.folders.screenshots();
+        let folder = folder.ok_or("could not find your Pictures folder")?;
+        let file = folder.join(format!("{}-clip-{number:02}-{at_ms}.png", session.id));
+        if !file.is_file() {
+            let made = touchstone_edit::save_frame(&session.source(number), at_ms, &file);
+            made.map_err(|error| format!("cannot get a picture of this clip: {error}"))?;
+        }
+        Ok(file)
     }
 
     fn current_tags(&self) -> Vec<String> {

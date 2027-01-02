@@ -19,3 +19,8 @@ pub fn avatar(folder: &Path, issue: usize) -> Option<PathBuf> {
 pub fn cover(folder: &Path, issue: usize, language: &str) -> Option<PathBuf> {
     find(folder, &format!("cover-{issue}-{language}"))
 }
+
+/// A second picture beside the avatar, which can be another one in each language.
+pub fn friend(folder: &Path, language: &str) -> Option<PathBuf> {
+    find(folder, &format!("friend-{language}")).or_else(|| find(folder, "friend"))
+}

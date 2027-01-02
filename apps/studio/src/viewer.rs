@@ -42,6 +42,10 @@ pub enum Key {
     Music,
     Softer,
     Louder,
+    /// Write an article about the clip.
+    Article,
+    /// The same, with the picture that is on show now.
+    ArticleFromHere,
     Undo,
     Original,
     Save,
@@ -76,6 +80,11 @@ pub enum Effect {
         recording: String,
         number: usize,
         tossed: bool,
+    },
+    Article {
+        recording: String,
+        number: usize,
+        from_here: bool,
     },
     /// Ask for new tags, starting from these.
     Tag(Target, Vec<String>),
@@ -185,6 +194,15 @@ impl Viewer {
                 };
                 Effect::Tag(target, item.tags.clone())
             }
+            Key::Article | Key::ArticleFromHere if self.item().tossed => Effect::Say(TOSSED),
+            Key::Article | Key::ArticleFromHere if self.item().is_changed() => {
+                Effect::Say("This clip is not saved. Press Enter first, and then come back")
+            }
+            Key::Article | Key::ArticleFromHere => Effect::Article {
+                recording: self.item().session.id.clone(),
+                number: self.item().number,
+                from_here: key == Key::ArticleFromHere,
+            },
             Key::Music if self.item().tossed => Effect::Say(TOSSED),
             Key::Music => match self.item().heard() {
                 Some(_) => self.change_music(ClipMusic::None),
@@ -444,18 +462,16 @@ impl Item {
 
     fn play_from(&self, from_ms: i64) -> Loop {
         let session = &self.session;
-        let finished = match self.tossed {
-            true => session.tossed_file(),
-            false => session.clip_file(self.number),
-        };
-        // An older single clip only has its finished file, or the one from before its
-        // music changed.
+        // Tossing may just have moved the file.
         let video = match session.kind {
             Kind::Recording => session.video.clone(),
-            Kind::Single => [session.video.clone(), session.untouched_file()]
-                .into_iter()
-                .find(|file| file.exists())
-                .unwrap_or(finished),
+            Kind::Single => {
+                let mut session = session.clone();
+                for clip in &mut session.clips {
+                    clip.tossed = self.tossed;
+                }
+                session.source(self.number)
+            }
         };
         Loop {
             video,
@@ -546,6 +562,24 @@ mod tests {
             viewer.press(Key::Later);
         }
         assert_eq!(viewer.item().span, span(7800, 8000));
+    }
+
+    #[test]
+    fn an_article_needs_a_saved_clip() {
+        let mut viewer = viewer();
+        viewer.press(Key::Next);
+        let article = |from_here| Effect::Article {
+            recording: "2026-12-28_15-10-02-417".into(),
+            number: 2,
+            from_here,
+        };
+        assert_eq!(viewer.press(Key::Article), article(false));
+        assert_eq!(viewer.press(Key::ArticleFromHere), article(true));
+        viewer.press(Key::Earlier);
+        assert!(matches!(viewer.press(Key::Article), Effect::Say(_)));
+        viewer.press(Key::Undo);
+        viewer.press(Key::Toss);
+        assert_eq!(viewer.press(Key::Article), Effect::Say(TOSSED));
     }
 
     #[test]

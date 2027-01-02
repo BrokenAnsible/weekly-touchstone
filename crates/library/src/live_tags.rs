@@ -3,7 +3,7 @@
 
 use touchstone_log::{Event, EventLog, Result};
 
-use crate::read_tags;
+use crate::{is_kind, read_tags};
 
 /// Every time tags were set, for each time the app was opened.
 #[derive(Default)]
@@ -23,8 +23,10 @@ impl LiveTags {
         events.sort_by_key(|event| event.seq);
         let mut stretches: Vec<Stretch> = Vec::new();
         for event in &events {
-            // Opening the app starts without tags.
-            let tags = read_tags(&event.payload);
+            // Opening the app starts without tags. That something is an interview does not reach
+            // back to what came before.
+            let mut tags = read_tags(&event.payload);
+            tags.retain(|tag| !is_kind(tag));
             match stretches.last_mut() {
                 Some(last)
                     if event.kind == "tags.set"
@@ -61,27 +63,10 @@ impl LiveTags {
     }
 }
 
-/// Every screenshot that was taken, oldest first, and its tags. Those you gave it yourself come
-/// before those of the live view.
-pub fn screenshots(log: &EventLog) -> Result<Vec<(Event, Vec<String>)>> {
-    let live = LiveTags::read(log)?;
-    let changed = log.of_type("screenshot.tagged")?;
-    let taken = log.of_type("screenshot.taken")?.into_iter();
-    let with_tags = taken.map(|event| {
-        let newest = changed.iter().rfind(|tagged| tagged.stream == event.stream);
-        let tags = match newest {
-            Some(tagged) => read_tags(&tagged.payload),
-            None => live.of(&event),
-        };
-        (event, tags)
-    });
-    Ok(with_tags.collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Activity, Kind, Look, Session, log_screenshot};
+    use crate::{Activity, Kind, Look, Session, log_screenshot, screenshots};
     use serde_json::json;
     use std::path::Path;
 
@@ -110,7 +95,7 @@ mod tests {
 
         fn tags(&self) -> Vec<String> {
             let all = screenshots(&self.log).unwrap();
-            all.iter().map(|(_, tags)| tags.join("+")).collect()
+            all.iter().map(|shot| shot.tags.join("+")).collect()
         }
     }
 
@@ -151,6 +136,23 @@ mod tests {
         studio.tag(&["Lantern Keep"]);
         assert_eq!(studio.tags()[..2], ["", "Gem Hills+Boss"]);
         assert_eq!(studio.tags()[4], "Lantern Keep");
+    }
+
+    #[test]
+    fn an_interview_does_not_reach_back() {
+        let mut studio = Studio::open(EventLog::in_memory().unwrap(), "1");
+        studio.shot("menu");
+        studio.tag(&["Gem Hills", "interview"]);
+        studio.shot("chat");
+        studio.tag(&["Gem Hills"]);
+        studio.shot("valley");
+        studio.tag(&["Gem Hills", "Boss"]);
+        let all = [
+            "Gem Hills+Boss",
+            "Gem Hills+Boss+interview",
+            "Gem Hills+Boss",
+        ];
+        assert_eq!(studio.tags(), all);
     }
 
     #[test]

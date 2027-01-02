@@ -32,6 +32,8 @@ Changed your mind? `U` takes back one step, and `O` goes back to the clip as you
 | `Enter` | Save, and go to the next clip |
 | `X` | Toss the clip, or bring it back |
 | `T` / `Shift+T` | Change the tags of this clip, or of the whole recording |
+| `W` | Write [an article](zine.md#interviews) about this clip |
+| `Shift+W` | The same, with the picture you are looking at |
 | `Esc` | Back to the live view |
 
 Saving replaces the clip's file. The recording is never changed, so you can make any earlier

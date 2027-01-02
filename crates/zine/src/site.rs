@@ -9,11 +9,13 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use maud::Html;
 use touchstone_core::Zine;
-use touchstone_log::EventLog;
+use touchstone_library::Session;
+use touchstone_log::{EventLog, LogError};
+use touchstone_opinion::Picture;
 
 use crate::cover::{self, Art};
 use crate::issue::{self, Issue};
-use crate::page::{self, Place, issue_file, picture_file};
+use crate::page::{self, Clip, Place, code, issue_file, picture_file};
 use crate::{art, text};
 
 /// The files we wrote last time, one on each line.
@@ -53,6 +55,8 @@ pub struct Magazine<'a> {
     zine: &'a Zine,
     art: PathBuf,
     issues: Vec<Issue>,
+    /// The finished clips, by the names of their pictures.
+    clips: BTreeMap<String, Clip>,
 }
 
 pub struct Page<'a> {
@@ -67,13 +71,31 @@ impl<'a> Magazine<'a> {
     pub fn read(zine: &'a Zine, folder: &Path, log: &Path) -> Result<Self, Box<dyn Error>> {
         let art = art_folder(folder);
         fs::create_dir_all(&art).map_err(|error| format!("{}: {error}", art.display()))?;
-        let mut issues = match log.exists() {
-            true => issue::issues(&EventLog::open(log)?, Timestamp::now())?,
-            false => Vec::new(),
-        };
+        if !log.exists() {
+            let (issues, clips) = (Vec::new(), BTreeMap::new());
+            return Ok(Self {
+                zine,
+                art,
+                issues,
+                clips,
+            });
+        }
+        let log = EventLog::open(log)?;
+        let mut issues = issue::issues(&log, Timestamp::now())?;
         // One that lost all its opinions has no pages, but keeps its number.
-        issues.retain(|issue| !issue.games.is_empty());
-        Ok(Self { zine, art, issues })
+        issues.retain(|issue| !issue.articles.is_empty());
+        let mut clips = BTreeMap::new();
+        for picture in issues.iter().flat_map(pictures_of) {
+            if let Some((name, clip)) = clip_of(&log, picture)? {
+                clips.insert(name, clip);
+            }
+        }
+        Ok(Self {
+            zine,
+            art,
+            issues,
+            clips,
+        })
     }
 
     /// Every issue in every language, and where its page is.
@@ -88,20 +110,31 @@ impl<'a> Magazine<'a> {
     pub fn pictures(&self) -> BTreeMap<String, PathBuf> {
         let mut all = BTreeMap::new();
         for issue in &self.issues {
-            for picture in issue.games.iter().flat_map(|game| &game.pictures) {
-                all.insert(picture_file(&picture.path), picture.path.clone());
+            for picture in pictures_of(issue) {
+                let file = &picture.shot.file;
+                all.insert(picture_file(file), file.clone());
             }
             let covers = self.zine.languages.iter();
             let covers = covers.filter_map(|code| art::cover(&self.art, issue.number, code));
-            for path in covers.chain(art::avatar(&self.art, issue.number)) {
+            let friends = self.zine.languages.iter();
+            let friends = friends.filter_map(|code| art::friend(&self.art, code));
+            let avatar = art::avatar(&self.art, issue.number);
+            for path in covers.chain(friends).chain(avatar) {
                 all.insert(art_file(&path), path);
             }
         }
         all
     }
 
+    /// The clip at this address, which only the live view has.
+    pub fn clip(&self, address: &str) -> Option<&Path> {
+        let mut all = self.clips.values();
+        let clip = all.find(|clip| clip.address == address)?;
+        Some(&clip.file)
+    }
+
     /// The first page of the website is the newest issue.
-    pub fn page(&self, address: &str) -> Option<Page<'_>> {
+    pub fn page(&self, address: &str, is_live: bool) -> Option<Page<'_>> {
         let (issue, language, up) = if address == "index.html" {
             (self.issues.last(), self.zine.languages[0].as_str(), "")
         } else {
@@ -124,6 +157,7 @@ impl<'a> Magazine<'a> {
         } else {
             Art::Screenshot
         };
+        let friend = art::friend(&self.art, language).map(|path| art_file(&path));
         let place = Place {
             zine: self.zine,
             issues: &self.issues,
@@ -131,15 +165,41 @@ impl<'a> Magazine<'a> {
             language,
             up,
             day: issue.at.to_zoned_datetime(TimeZone::system()).date(),
+            clips: is_live.then_some(&self.clips),
         };
         let name = self.zine.say(&self.zine.name, language).unwrap_or_default();
         Some(Page {
             title: format!("{name}, {}", text::issue(issue.number, language)),
             language,
             up,
-            content: page::issue(&place, &cover::cover(&place, &art)),
+            content: page::issue(&place, &cover::cover(&place, &art, friend.as_deref())),
         })
     }
+}
+
+fn pictures_of(issue: &Issue) -> impl Iterator<Item = &Picture> {
+    issue.articles.iter().flat_map(|article| &article.pictures)
+}
+
+/// The finished file of the clip that a picture stands for.
+fn clip_of(log: &EventLog, picture: &Picture) -> Result<Option<(String, Clip)>, LogError> {
+    let shot = &picture.shot;
+    let Some(((recording, _), number)) = shot.recording.as_ref().zip(shot.clip) else {
+        return Ok(None);
+    };
+    let Some(session) = Session::load(log, recording)? else {
+        return Ok(None);
+    };
+    let file = session.clip_file(number);
+    let clip = session
+        .clip(number)
+        .filter(|clip| !clip.tossed && file.is_file());
+    Ok(clip.map(|clip| {
+        // A changed clip has another address, so that the browser asks for it again.
+        let code = code(&format!("{recording}/{number}/{}", clip.revision));
+        let address = format!("clips/{code:016x}.mp4");
+        (picture.name(), Clip { address, file })
+    }))
 }
 
 fn art_file(path: &Path) -> String {
@@ -147,9 +207,15 @@ fn art_file(path: &Path) -> String {
     format!("art/{name}")
 }
 
+pub struct Built {
+    pub files: BTreeSet<String>,
+    /// Articles about a clip that readers cannot watch, because it has no link.
+    pub without_video: Vec<String>,
+}
+
 /// Writes the finished copy. What is no longer part of it goes away, such as an opinion that is
-/// not shipped any more. Files that did not come from here stay. Returns the files it has.
-pub fn build(zine: &Zine, folder: &Path, log: &Path) -> Result<BTreeSet<String>, Box<dyn Error>> {
+/// not shipped any more. Files that did not come from here stay.
+pub fn build(zine: &Zine, folder: &Path, log: &Path) -> Result<Built, Box<dyn Error>> {
     let magazine = Magazine::read(zine, folder, log)?;
     if magazine.issues.is_empty() {
         return Err(issue::Refused::NothingShipped.into());
@@ -170,13 +236,23 @@ pub fn build(zine: &Zine, folder: &Path, log: &Path) -> Result<BTreeSet<String>,
     }
     let issues = magazine.places().map(|(name, ..)| name);
     for name in std::iter::once("index.html".to_string()).chain(issues) {
-        if let Some(page) = magazine.page(&name) {
+        if let Some(page) = magazine.page(&name, false) {
             let html = page::whole(&page.title, page.language, page.up, None, &page.content);
             site.write(&name, html.into_string().as_bytes())?;
         }
     }
     site.tidy()?;
-    Ok(site.files)
+    let pictures = magazine.issues.iter().flat_map(pictures_of);
+    let silent =
+        pictures.filter(|picture| picture.shot.clip.is_some() && picture.shot.video.is_none());
+    let without_video = silent.map(|picture| {
+        let (title, _) = text::split_title(&picture.opinion.words);
+        title.or(picture.about().cloned()).unwrap_or_default()
+    });
+    Ok(Built {
+        without_video: without_video.collect(),
+        files: site.files,
+    })
 }
 
 struct Site {
@@ -254,10 +330,10 @@ mod tests {
             languages: vec!["en".into(), "ja".into()],
             ..Zine::default()
         };
-        let build = || build(&zine, &zine_folder, &path).unwrap();
+        let build = || build(&zine, &zine_folder, &path).unwrap().files;
         let read = |name: &str| fs::read_to_string(zine_folder.join("site").join(name));
 
-        let nothing = super::build(&zine, &zine_folder, &path).unwrap_err();
+        let nothing = super::build(&zine, &zine_folder, &path).err().unwrap();
         assert!(nothing.to_string().contains("nothing was shipped") && !path.exists());
 
         let log = EventLog::open(&path).unwrap();
@@ -325,6 +401,8 @@ mod tests {
         assert!(cover("avatar-2.png").contains("../../art/avatar.svg"));
         assert!(cover("avatar-1.png").contains("../../art/avatar-1.png"));
         assert!(cover("cover-1-ja.png").contains("avatar-1.png"));
+        assert!(cover("friend.png").contains("art/friend.png"));
+        assert!(cover("friend-en.svg").contains("art/friend-en.svg"));
         let finished = cover("cover-1-en.png");
         assert!(finished.contains("cover-1-en.png") && !finished.contains("avatar"));
     }
@@ -341,5 +419,57 @@ mod tests {
         let files = BTreeSet::new();
         Site { folder, files }.tidy().unwrap();
         assert!(keep.exists());
+    }
+
+    #[test]
+    fn a_clip_plays_here_and_has_a_link_for_others() {
+        use touchstone_library::{Kind, link_video, log_article, tag_screenshot};
+        let here = empty("clip");
+        let (path, folder) = (here.join("log.db"), here.join("zine"));
+        let log = EventLog::open(&path).unwrap();
+        let recording = here.join("r.mkv");
+        let mut session =
+            Session::start(&log, "r", Kind::Recording, &recording, 30.0, &[]).unwrap();
+        session.toggle_clip(&log, 0, &[]).unwrap();
+        session.stop(&log, 5000).unwrap();
+        let picture = here.join("a.png");
+        fs::write(&picture, "a").unwrap();
+        log_article(&log, &picture, "r", 1, 0).unwrap();
+        let name = picture.to_string_lossy();
+        tag_screenshot(&log, &name, &["Interview".to_string()]).unwrap();
+        tell(&log, &name, &Command::AddOpinion("A chat\n\nHello".into())).unwrap();
+        ship(&log, &name);
+
+        let zine = Zine::default();
+        let live = || {
+            let magazine = Magazine::read(&zine, &folder, &path).unwrap();
+            let page = magazine
+                .page("index.html", true)
+                .unwrap()
+                .content
+                .into_string();
+            (
+                page,
+                magazine.clips.values().next().map(|clip| clip.file.clone()),
+            )
+        };
+        let finished = || {
+            let built = build(&zine, &folder, &path).unwrap();
+            let page = fs::read_to_string(folder.join("site/index.html")).unwrap();
+            assert!(!page.contains("<video"));
+            (page, built.without_video)
+        };
+        // It is not exported yet.
+        assert!(!live().0.contains("<video"));
+        fs::write(session.clip_file(1), "clip").unwrap();
+        let (page, file) = live();
+        assert!(page.contains("<video") && page.contains("No video link yet"));
+        assert_eq!(file, Some(session.clip_file(1)));
+        assert_eq!(finished().1, ["A chat"]);
+
+        link_video(&log, &name, "https://youtu.be/abc").unwrap();
+        let (page, missing) = finished();
+        assert!(page.contains("youtube-nocookie.com/embed/abc") && missing.is_empty());
+        assert!(live().0.contains("href=\"https://youtu.be/abc\""));
     }
 }

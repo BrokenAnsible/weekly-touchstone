@@ -1,9 +1,9 @@
 //! The cover of an issue, which is its first page.
 
 use maud::{Html, html};
-use touchstone_opinion::Picture;
+use touchstone_opinion::Words;
 
-use crate::issue::Game;
+use crate::issue::Article;
 use crate::page::{Place, screenshot};
 use crate::text;
 
@@ -16,17 +16,21 @@ pub enum Art {
     Screenshot,
 }
 
-pub fn cover(place: &Place, art: &Art) -> Html {
+/// `friend` is a second picture, beside the first.
+pub fn cover(place: &Place, art: &Art, friend: Option<&str>) -> Html {
     let (zine, issue, language) = (place.zine, place.issue, place.language);
-    let Some((main, others)) = issue.games.split_first() else {
+    let Some((main, others)) = issue.articles.split_first() else {
         return html! {};
     };
-    // Without a name, the words have to do.
-    let opening = &main.pictures[0].opinion.words;
-    let (title, under) = match &main.name {
-        Some(name) => (name.clone(), Some(text::headline(opening, 80))),
-        None => (text::headline(opening, 60), None),
+    let (title, rest) = title_and_words(main, language);
+    // A game without a name has to do with the words.
+    let (title, under) = match (&main.headline, &main.about) {
+        (Some(headline), _) => (title, Some(headline.promo.clone())),
+        (None, None) if !main.is_interview => (text::headline(&rest, 60), None),
+        _ => (title, Some(text::headline(&rest, 80))),
     };
+    let is_long = text::width(&title) > 48;
+    let under = under.filter(|under| !under.is_empty() && !is_long);
     let name = zine.say(&zine.name, language).unwrap_or_default();
     if let Art::Finished(file) = art {
         return html! {
@@ -36,23 +40,34 @@ pub fn cover(place: &Place, art: &Art) -> Html {
         };
     }
 
-    // Every other game first, and then more about all of them.
-    let first = |game: &'_ Game, page: usize| (page, 0, game.pictures[0].clone());
-    let firsts = others.iter().zip(3..).map(|(game, page)| first(game, page));
-    let more = issue.games.iter().zip(2..).flat_map(|(game, page)| {
-        let rest = game.pictures.iter().enumerate().skip(1);
-        rest.map(move |(i, picture)| (page, i, picture.clone()))
+    // Every other article first, and then more about all of them.
+    let firsts = others.iter().zip(3..).map(|(_, page)| (page, 0));
+    let more = issue.articles.iter().zip(2..).flat_map(|(article, page)| {
+        let rest = 1..article.pictures.len();
+        rest.map(move |i| (page, i))
     });
     let mut stories = firsts.chain(more);
+    // A tall box needs the room of the last card, which goes to the right.
+    let has_label = main.is_interview || main.headline.is_some();
+    let needs_room = |under: &String| has_label || text::width(under) > 50;
+    let is_tall = text::width(&title) > 24 || under.as_ref().is_some_and(needs_room);
     let side = stories.next();
-    let left: Vec<_> = stories.take(3).collect();
-    let card = |(page, i, picture): &(usize, usize, Picture), longest| {
-        let words = text::headline(&picture.opinion.words, longest);
-        let game = &issue.games[page - 2];
+    let left: Vec<_> = stories.by_ref().take(if is_tall { 2 } else { 3 }).collect();
+    let below = stories.next().filter(|_| is_tall);
+    let card = |(page, i): &(usize, usize), longest| {
+        let article = &issue.articles[page - 2];
+        let words = match (article.is_interview, i) {
+            (true, 0) => title_and_words(article, language).0,
+            (false, 0) if article.headline.is_some() => title_and_words(article, language).0,
+            _ => text::headline(
+                &Words::from_markdown(&article.pictures[*i].opinion.words),
+                longest,
+            ),
+        };
         let sideways = language == "ja" && !text::is_japanese(&words);
         html! {
             a.card.sideways[sideways] href=(format!("#{page}-{}", i + 1)) {
-                span.label { (game_name(game, language)) }
+                span.label { (label(article, language)) }
                 h2 lang=(place.written_in()) { (words) }
             }
         }
@@ -84,15 +99,23 @@ pub fn cover(place: &Place, art: &Art) -> Html {
                         alt=(zine.say(&zine.avatar_is, language).unwrap_or_default());
                 }
                 _ => {
-                    div.shot { (screenshot(place, &main.pictures[0], game_name(main, language))) }
+                    div.shot { (screenshot(place, &main.pictures[0], &title)) }
                 }
             }
-            a.main href="#2" {
-                h1 { (title) }
+            @if let Some(friend) = friend { img.friend src=(place.to(friend)) alt=""; }
+            a.main.interview[main.is_interview] href="#2" {
+                // The game is in the title, unless you wrote another one.
+                @if has_label {
+                    span.label { (label(main, language)) }
+                }
+                h1.long[is_long] { (title) }
                 @if let Some(under) = &under { p lang=(place.written_in()) { (under) } }
             }
             div.left { @for story in &left { (card(story, 38)) } }
-            div.right { @if let Some(story) = &side { (card(story, 60)) } }
+            div.right {
+                @if let Some(story) = &side { (card(story, 60)) }
+                @if let Some(story) = &below { div.below { (card(story, 38)) } }
+            }
             dl.numbers {
                 @for (value, what) in numbers.iter().filter(|(value, _)| *value > 0) {
                     div { dt { (what) } dd { (value) } }
@@ -102,10 +125,38 @@ pub fn cover(place: &Place, art: &Art) -> Html {
     }
 }
 
-pub fn game_name<'a>(game: &'a Game, language: &'a str) -> &'a str {
-    match &game.name {
-        Some(name) => name,
-        None => text::no_game(language),
+/// What a page is called, and what you wrote about its first picture. The first line about an
+/// interview is its title.
+pub fn title_and_words(article: &Article, language: &str) -> (String, Words) {
+    let words = &article.pictures[0].opinion.words;
+    let about = article.about.clone();
+    match article.is_interview {
+        true => {
+            let (title, rest) = text::split_title(words);
+            let title = title.or(about);
+            (
+                title.unwrap_or_else(|| text::interview(language).into()),
+                rest,
+            )
+        }
+        false => {
+            let title = article
+                .headline
+                .as_ref()
+                .map(|headline| headline.title.clone());
+            let title = title.or(about);
+            let title = title.unwrap_or_else(|| text::no_game(language).into());
+            (title, Words::from_markdown(words))
+        }
+    }
+}
+
+/// What kind of article it is, or its game.
+pub fn label<'a>(article: &'a Article, language: &'a str) -> &'a str {
+    match (&article.about, article.is_interview) {
+        (_, true) => text::interview(language),
+        (Some(name), _) => name,
+        (None, _) => text::no_game(language),
     }
 }
 

@@ -1,15 +1,16 @@
 //! What is around every page, and the pages after the cover.
 
+use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 use maud::{DOCTYPE, Html, html};
 use touchstone_core::Zine;
-use touchstone_opinion::{Picture, Run, Words};
+use touchstone_opinion::{Picture, Run, Words, is_web_address};
 
-use crate::cover::{game_name, rays};
-use crate::issue::{Game, Issue};
+use crate::cover::{label, rays, title_and_words};
+use crate::issue::{Article, Issue};
 use crate::text;
 
 /// Which issue this is, and how to get from it to the others. Every link is relative, so that the
@@ -22,6 +23,15 @@ pub struct Place<'a> {
     /// The way from here to the top folder.
     pub up: &'a str,
     pub day: Date,
+    /// The clips on this computer by the names of their pictures. The finished copy has none, and
+    /// shows a link to where you put them.
+    pub clips: Option<&'a BTreeMap<String, Clip>>,
+}
+
+pub struct Clip {
+    /// Its address in the magazine.
+    pub address: String,
+    pub file: PathBuf,
 }
 
 impl Place<'_> {
@@ -30,7 +40,7 @@ impl Place<'_> {
     }
 
     pub fn picture(&self, picture: &Picture) -> String {
-        self.to(&picture_file(&picture.path))
+        self.to(&picture_file(&picture.shot.file))
     }
 
     /// The language you write in.
@@ -47,13 +57,16 @@ pub fn issue_file(issue: usize, language: &str) -> String {
     format!("{issue}/{language}/index.html")
 }
 
+/// FNV-1a, which is the same on every computer. Different words have a different code.
+pub fn code(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |code, byte| {
+        (code ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// What a screenshot is called on the website. Its own name has the time it was taken.
 pub fn picture_file(path: &Path) -> String {
-    let bytes = path.as_os_str().as_encoded_bytes();
-    // FNV-1a, which is the same on every computer.
-    let code = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |code, byte| {
-        (code ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    let code = code(&path.to_string_lossy());
     let end = path.extension().and_then(|end| end.to_str());
     format!("pictures/{code:016x}.{}", end.unwrap_or("png"))
 }
@@ -61,20 +74,19 @@ pub fn picture_file(path: &Path) -> String {
 /// What changes when something is shipped: the cover, a page for each game, and the page numbers.
 pub fn issue(place: &Place, cover: &Html) -> Html {
     let language = place.language;
-    let titles: Vec<&str> = std::iter::once(text::cover(language))
+    let articles = &place.issue.articles;
+    let titles: Vec<String> = std::iter::once(text::cover(language).to_string())
         .chain(
-            place
-                .issue
-                .games
+            articles
                 .iter()
-                .map(|game| game_name(game, language)),
+                .map(|article| title_and_words(article, language).0),
         )
         .collect();
     html! {
         main {
             section.front #1 data-page { (cover) }
-            @for (game, number) in place.issue.games.iter().zip(2..) {
-                (self::game(place, game, number))
+            @for (article, number) in articles.iter().zip(2..) {
+                (self::article(place, article, number))
             }
         }
         nav.pages aria-label=(text::contents(language)) {
@@ -128,32 +140,110 @@ pub fn issue(place: &Place, cover: &Html) -> Html {
     }
 }
 
-/// Everything about one game: each screenshot, with what you think beside it.
-fn game(place: &Place, game: &Game, number: usize) -> Html {
+/// Everything about one game or interview: each picture, with what you think beside it.
+fn article(place: &Place, article: &Article, number: usize) -> Html {
     let (language, written) = (place.language, place.written_in());
-    let name = game_name(game, language);
+    let (title, first) = title_and_words(article, language);
     html! {
-        section.game #(number) data-page {
+        section.game.interview[article.is_interview] #(number) data-page {
             header {
                 (rays())
-                p { (text::issue(place.issue.number, language)) }
-                h2 { (name) }
+                p {
+                    (text::place(place.issue.number, number, language))
+                    @if article.is_interview || article.headline.is_some() {
+                        " · " (label(article, language))
+                    }
+                }
+                h2 { (title) }
+                @if let Some(headline) = article.headline.as_ref().filter(|h| !h.promo.is_empty()) {
+                    p.promo lang=(written) { (headline.promo) }
+                }
             }
             @if !place.is_translated() { p.note { (text::not_translated(language)) } }
-            @for (picture, i) in game.pictures.iter().zip(1..) {
-                @let file = place.picture(picture);
+            @for (picture, i) in article.pictures.iter().zip(1..) {
+                @let words = match i {
+                    1 => first.clone(),
+                    _ => Words::from_markdown(&picture.opinion.words),
+                };
+                @let is_empty = words.0.iter().all(|line| line.text().trim().is_empty());
                 article #(format!("{number}-{i}")) {
-                    a.picture href=(file) { (screenshot(place, picture, name)) }
-                    div.words lang=(written) { (words(&picture.opinion.words)) }
+                    (scene(place, picture, &title))
+                    @if !is_empty { div.words lang=(written) { (self::words(&words)) } }
                 }
             }
         }
     }
 }
 
+/// The clip if there is one, or else the picture.
+fn scene(place: &Place, picture: &Picture, title: &str) -> Html {
+    let language = place.language;
+    let still = place.picture(picture);
+    let link = picture.shot.video.as_deref();
+    let link = link.filter(|link| picture.shot.clip.is_some() && is_web_address(link));
+    let clip = place.clips.and_then(|clips| clips.get(&picture.name()));
+    if let Some(clip) = clip {
+        return html! {
+            div {
+                div.picture {
+                    video #(&clip.address) hx-preserve controls preload="none" poster=(still)
+                        src=(place.to(&clip.address)) aria-label=(title) {}
+                }
+                @match link {
+                    Some(link) => p.watch {
+                        a href=(link) target="_blank" rel="noopener" { (link) }
+                    },
+                    None => p.watch { "No video link yet, so readers will only see the picture" },
+                }
+            }
+        };
+    }
+    match link {
+        Some(link) => html! {
+            a.picture.play href=(link) rel="noopener" data-embed=[embed(link)]
+                aria-label=(format!("{}: {title}", text::watch(language))) {
+                (screenshot(place, picture, title))
+                svg viewBox="0 0 100 100" aria-hidden="true" {
+                    circle cx="50" cy="50" r="46" {} path d="M40 30L72 50L40 70Z" {}
+                }
+            }
+        },
+        None => html! { a.picture href=(still) { (screenshot(place, picture, title)) } },
+    }
+}
+
+/// The address of a player for the page itself, if the service has one for this link.
+fn embed(link: &str) -> Option<String> {
+    let rest = link.split_once("://")?.1;
+    let (host, path) = rest.split_once('/')?;
+    let is_id = |id: &&str| {
+        let known = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+        !id.is_empty() && id.bytes().all(known)
+    };
+    let id = |text: &str| {
+        let id = text.split(['?', '&', '/', '#']).next();
+        id.filter(is_id).map(String::from)
+    };
+    match host.trim_start_matches("www.").trim_start_matches("m.") {
+        "youtu.be" => id(path),
+        "youtube.com" => match path.split_once("v=") {
+            Some((_, rest)) => id(rest),
+            None => ["live/", "shorts/", "embed/"]
+                .iter()
+                .find_map(|start| id(path.strip_prefix(start)?)),
+        },
+        "rumble.com" => {
+            let id = id(path.strip_prefix("embed/")?)?;
+            return Some(format!("https://rumble.com/embed/{id}/"));
+        }
+        _ => None,
+    }
+    .map(|id| format!("https://www.youtube-nocookie.com/embed/{id}?autoplay=1"))
+}
+
 /// With its size, so that nothing moves when it arrives.
 pub fn screenshot(place: &Place, picture: &Picture, game: &str) -> Html {
-    let (width, height) = size_of(&picture.path).unzip();
+    let (width, height) = size_of(&picture.shot.file).unzip();
     html! {
         img src=(place.picture(picture)) alt=(text::screenshot_of(game, place.language))
             width=[width] height=[height] loading="lazy";
@@ -217,8 +307,7 @@ pub fn nothing_yet() -> Html {
     }
 }
 
-fn words(markdown: &str) -> Html {
-    let words = Words::from_markdown(markdown);
+fn words(words: &Words) -> Html {
     // Lines that belong together make one paragraph or quote.
     let mut parts: Vec<(bool, Vec<&[Run]>)> = Vec::new();
     let mut is_new = true;
@@ -258,7 +347,7 @@ fn styled(run: &Run) -> Html {
         content = html! { strong { (content) } };
     }
     match &run.link {
-        Some(link) if touchstone_opinion::is_web_address(link) => {
+        Some(link) if is_web_address(link) => {
             html! { a href=(link) rel="noopener" { (content) } }
         }
         _ => content,
@@ -270,7 +359,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_known_links_get_a_player() {
+        let tube = Some("https://www.youtube-nocookie.com/embed/aB-3_x?autoplay=1".to_string());
+        for link in [
+            "https://youtu.be/aB-3_x?t=5",
+            "https://www.youtube.com/watch?v=aB-3_x&t=5s",
+            "https://www.youtube.com/watch?list=1&v=aB-3_x",
+            "https://youtube.com/live/aB-3_x?feature=share",
+        ] {
+            assert_eq!(embed(link), tube, "{link}");
+        }
+        let rumble = embed("https://rumble.com/embed/v5abc/?pub=4");
+        assert_eq!(rumble.as_deref(), Some("https://rumble.com/embed/v5abc/"));
+        for link in [
+            "https://rumble.com/v5abc-a-chat.html",
+            "https://youtube.com.evil.example/watch?v=x",
+            "https://youtu.be/\"onload",
+        ] {
+            assert_eq!(embed(link), None, "{link}");
+        }
+    }
+
+    #[test]
     fn words_keep_their_look_and_nothing_else() {
+        let words = |text: &str| super::words(&Words::from_markdown(text));
         let html = words("**So** \\<b> good\nand\n\n> *quoted*\n\n[here](https://a.example)");
         assert_eq!(
             html.into_string(),

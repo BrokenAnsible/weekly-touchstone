@@ -18,7 +18,7 @@ gone. Change a word or a tag, and the page follows.
 
 ## What is in it
 
-- **The cover.** The game you wrote most about is the big story. Headlines are the first sentences
+- **The cover.** The game you captured most of is the big story. Headlines are the first sentences
   of your opinions. The hours, clips and opinions come from your history.
 - **A page for each game**, with every screenshot and what you think of it. The game is the first
   of the screenshot's [tags](tags.md). Is it the wrong one, or missing? Press `T` in the gallery.
@@ -26,6 +26,36 @@ gone. Change a word or a tag, and the page follows.
 ![A page about one game](../images/zine-page.png)
 
 Scroll from page to page, or use the page numbers at the side. The button above them shows the titles and your older issues.
+
+## Announce a game
+
+Give a game a title of its own, such as "The boss that took 41 tries":
+
+1. Press `G`, and go to any screenshot of that game.
+2. Press `H` and type the title. Then type a line that makes people want to read it.
+
+The title is on the cover and above the page of that game. Every issue has its own. Without one, the
+name of the game and the start of what you wrote are there.
+
+## Interviews
+
+Did you talk to somebody? Turn that part into an article:
+
+1. Press `C` when it starts and again when it ends. This works while you stream or record.
+2. Afterwards, press `V`, go to the clip, and press `W`. The clip's first picture becomes a page you
+   can write about.
+3. It offers the tag `Interview`. Press `Enter`. Interviews come before every game, so the first
+   one is page 2, and the big story on the cover.
+4. Press `Enter` and write. **The first line is the title.** `Ctrl+Enter` ships it.
+
+![An interview in the finished magazine](../images/zine-interview.png)
+
+- **A better picture**: in the clip viewer, play to the moment you like, pause, and press
+  `Shift+W`.
+- **The video**: on your computer, the page plays the clip itself. For your readers, put the clip on
+  YouTube or Rumble. Then press `L` on the article and paste the link.
+
+Without the `Interview` tag, the clip goes on the page of its game.
 
 ## Finish an issue
 
@@ -45,6 +75,7 @@ stays where it is. Too early? `touchstone zine reopen` opens the last one again.
 |---|---|
 | `avatar.png` | You, on every cover. Best with a clear background |
 | `avatar-3.png` | Only on issue 3 |
+| `friend.png` | Somebody beside you, such as a pet or a mascot. `friend-en.png` and `friend-ja.png` are for one language only |
 | `cover-3-en.png` | A finished cover for issue 3 in English, such as one from a drawing program. Best as wide as a screen, such as 1920x1080 |
 
 SVG, WebP and JPG work too. Without any of these, the cover shows a screenshot of the big story.

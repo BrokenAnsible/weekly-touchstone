@@ -1009,7 +1009,7 @@ fn setup(studio: &mut Studio, waker: Waker) {
 }
 
 /// Picks up changes from the background threads. Returns whether to redraw.
-fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
+fn poll(studio: &mut Studio, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
     let status = studio.feed.status();
@@ -1124,6 +1124,27 @@ fn poll(studio: &mut Studio, now: f64, _: &mut Tx) -> bool {
     });
     if progress != studio.progress {
         studio.progress = progress;
+        changed = true;
+    }
+    if let Some(ready) = studio.recorder.take_article()
+        && let Some(viewer) = &mut studio.viewer
+    {
+        viewer.close();
+        match Gallery::open(Some(&ready.name), &studio.news) {
+            Ok(Some(mut gallery)) => {
+                (studio.viewer, studio.tag_box, studio.music_box) = (None, None, None);
+                if ready.is_new {
+                    gallery.ask_kind(tx);
+                }
+                studio.gallery = Some(gallery);
+            }
+            Ok(None) => {}
+            Err(error) => studio.news.say(format!("Cannot open the gallery: {error}")),
+        }
+        if studio.gallery.is_none() {
+            studio.viewer = None;
+            studio.show_live(true);
+        }
         changed = true;
     }
     if let Some(viewer) = &mut studio.viewer {
@@ -1461,7 +1482,7 @@ fn open_gallery(studio: &mut Studio) {
     if !studio.can_leave_live("gallery") {
         return;
     }
-    match Gallery::open(&studio.news) {
+    match Gallery::open(None, &studio.news) {
         Ok(Some(gallery)) => {
             studio.show_live(false);
             studio.gallery = Some(gallery);
